@@ -1,0 +1,111 @@
+{% extends "base.html" %}
+{% block title %}Stably expressed transcripts – PlantXpresso{% endblock %}
+{% block content %}
+
+{# Every choice is sent to this same page: /stable?species=...&tissue=...&ranking=...&outliers=...&transcripts=... #}
+<form class="panel" method="get" action="{{ base }}/stable" id="stable-form">
+  <p>
+    <label>Species
+      <select name="species" required>
+        <option value="">choose a species</option>
+        {% include "_species_options.html" %}
+      </select>
+    </label>
+    &nbsp;
+    <label>Tissue
+      <select name="tissue" {{ "disabled" if not data }}>
+        <option value="">{{ "choose a tissue" if data else "choose a species first" }}</option>
+        {% if data %}
+        {% for t in data.tissues %}
+        <option value="{{ t }}" {{ "selected" if t == tissue }}>{{ t }} (n={{ data.n_samples[t] }})</option>
+        {% endfor %}
+        {% endif %}
+      </select>
+    </label>
+  </p>
+  <p>
+    {% include "_transcripts_toggle.html" %}
+    &nbsp;
+    {% include "_outlier_toggle.html" %}
+    &nbsp;
+    {# ranking: same look and behaviour as the other toggles #}
+    <span class="seg-toggle ranking-toggle">
+      {% for value, label in rankings.items() %}
+      <label><input type="radio" name="ranking" value="{{ value }}" {{ "checked" if value == ranking }}
+                    onchange="if (this.form.checkValidity()) this.form.submit()"><span>{{ label }}</span></label>
+      {% endfor %}
+    </span>
+  </p>
+  <p class="legend">
+    Uses only samples with a tissue label; a tissue type needs at least {{ min_samples }} samples.
+    A transcript is considered if its TPM is &ge; {{ min_tpm }} in at least {{ min_percent }}% of the
+    tissue's samples and &gt; 0 in all of them.
+    <b>CV (%)</b> = SD / mean &times; 100 of the TPM values, <b>max fold change</b> = highest / lowest TPM,
+    <b>SD log2(TPM)</b> = SD of the log2 TPM values (SD = sample SD, divided by n&minus;1).
+    Ranked by CV, then max fold change, then SD log2(TPM), all lowest first.
+  </p>
+</form>
+
+<script>
+// A new species has other tissues: reload the page for it (tissue list is filled by the server).
+// A tissue choice shows its table right away.
+(() => {
+  const form = document.getElementById("stable-form");
+  const species = form.querySelector('select[name="species"]');
+  const tissue = form.querySelector('select[name="tissue"]');
+  species.addEventListener("change", () => {
+    tissue.value = "";                                  // the old tissue may not exist in the new species
+    setTimeout(() => { if (form.checkValidity()) form.submit(); }, 0);   // after the toggles have updated
+  });
+  tissue.addEventListener("change", () => form.submit());
+})();
+</script>
+
+{% if error %}<div class="panel">{{ error }}</div>{% endif %}
+{% if note %}<div class="panel">{{ note }}</div>{% endif %}
+
+{% if data and tissue %}
+{# the download gets exactly the same settings as this page #}
+{% set q = "species=" ~ species ~ "&tissue=" ~ (tissue|urlencode) ~ "&ranking=" ~ ranking
+           ~ ("&transcripts=repr" if transcripts == "repr" else "")
+           ~ ("&outliers=" ~ outliers if outliers != "none" else "") %}
+<style>
+  .stable-wrap { overflow: auto; max-height: 65vh; border: 1px solid var(--border); border-radius: 6px; }
+  table.stable th { width: auto; position: sticky; top: 0; background: var(--light); }
+  table.stable td:nth-child(2) { font-family: monospace; }
+  table.stable td.num, table.stable th.num { text-align: right; }
+  .caution { border-left: 4px solid #c9a227; background: #fdf8e6; padding: 8px 12px; border-radius: 4px; }
+</style>
+<div class="panel">
+  <p class="caution"><b>Putative reference transcripts (need further validation).</b>
+     Stability is measured within <i>{{ tissue }}</i> only, across public samples from different studies and
+     conditions; it says nothing about stability across tissue types.</p>
+  <h3>{{ tissue }} <span class="count">(n={{ data.n_samples[tissue] }})</span></h3>
+  <p>
+    {{ "Primary transcripts" if transcripts == "repr" else "All transcripts" }}
+    &middot; {{ "no outlier removal" if outliers == "none" else outliers ~ " outliers removed" }}
+    &middot; {{ "{:,}".format(n_pass) }} of {{ "{:,}".format(data.n_genes) }} transcripts pass the expression filter
+    &middot; {{ rankings[ranking] }}: {{ rows|length }} shown
+    &nbsp; {% if rows %}<a class="btn" href="{{ base }}/stable/download?{{ q }}">Download table (TSV)</a>{% endif %}
+  </p>
+  {% if rows %}
+  <div class="stable-wrap">
+    <table class="stable">
+      <tr><th class="num">Rank</th><th>Transcript ID</th><th class="num">CV (%)</th><th class="num">Max fold change</th>
+          <th class="num">SD log2(TPM)</th><th class="num">Mean TPM</th></tr>
+      {% for gene, cv, fc, sd, mean in rows %}
+      <tr><td class="num">{{ loop.index }}</td><td>{{ gene }}</td><td class="num">{{ "%.2f"|format(cv) }}</td>
+          <td class="num">{{ "%.2f"|format(fc) }}</td><td class="num">{{ "%.3f"|format(sd) }}</td>
+          <td class="num">{{ "%.1f"|format(mean) }}</td></tr>
+      {% endfor %}
+    </table>
+  </div>
+  <p class="legend">Values are rounded for display; the ranking and the TSV use the full values.</p>
+  {% elif ranking == "cv25" %}
+  <p class="legend">No transcript has a CV below 25% with these settings.</p>
+  {% else %}
+  <p class="legend">No transcript passes the expression filter with these settings.</p>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}

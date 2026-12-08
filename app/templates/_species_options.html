@@ -1,0 +1,13 @@
+{#  Shared piece: the <option>s of a species drop-down, for any tab.
+    Use inside <select name="species" required> ... </select> after the "choose a species" option.
+    Needs: species_list, species (the chosen one); render() provides repr_species and outlier_species.
+    Each option tells the toggles what this species offers:
+      data-repr="yes"           has a primary-transcript file  -> "Primary transcripts" can be chosen
+      data-outliers-all="yes"   has outlier labels for all transcripts
+      data-outliers-repr="yes"  has outlier labels for primary transcripts (repr/ sub-folder)        #}
+{% for sp in species_list %}
+<option value="{{ sp.name }}" {{ "selected" if sp.name == species }}
+        data-repr="{{ 'yes' if sp.name in repr_species }}"
+        data-outliers-all="{{ 'yes' if sp.name in outlier_species['all'] }}"
+        data-outliers-repr="{{ 'yes' if sp.name in outlier_species['repr'] }}">{{ sp.display_name }}</option>
+{% endfor %}

@@ -13,11 +13,15 @@ For every level the user gets two options:
 Both accept ?types=tpms&types=cds ... to choose file types (none given = all types).
 
 Tabs (the bar under the header; add a tab = one line in TABS + its route + template):
-  /                                       Download tab: browse order -> family -> species
+  /                                       Home tab: welcome + News and Updates (app/news.py)
+  /download                               Download tab: browse order -> family -> species
   /metadata                               Metadata tab: the webserver metadata table
   /expression                             Expression tab: violin plot for one gene
   /pca                                    PCA tab: precomputed PCA of one species
   /search                                 Sequence search tab: DIAMOND blastp / blastx
+  /markers                                Tissue specific markers tab
+  /stable                                 Stably expressed transcripts tab
+  /coexpression                           Coexpression analysis tab (POST = form, GET = result page)
 
 Other routes:
   /species/{name}                         one species: files, metadata, older versions
@@ -27,13 +31,21 @@ Other routes:
   /expression/plot?species=&gene=&fmt=     the violin plot as png / svg, or the values as tsv
   /api/genes?species=&q=                  autocomplete: matching gene IDs (JSON list)
   /pca/plot?species=&fmt=                  the PCA plot as png / svg, or the coordinates as tsv
+  /pca/outliers?species=&transcripts=     the outlier label file of one species (TSV)
+  /markers/download?species=&tissue=&ratio=   the marker gene table(s) as TSV
+  /stable/download?species=&tissue=&ranking=  the stable transcript table as TSV
+  /coexpression/download?species=&ids=   all co-expressed transcripts as TSV (computed again)
+Analysis pages and plots accept ?outliers=1SD|2SD|3SD (default none), see outlier_level(),
+and (where the tab offers it) ?transcripts=all|repr (default all), see transcript_set().
   /search/{job_id}                        one search: queued / running / results
   /logo.png                               the site logo
+  /news-logo.png                          the logo of the News and Updates section
   /api/species                            the catalog as JSON
   /status                                 health check + warnings
 """
 
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -46,12 +58,17 @@ from fastapi.responses import (FileResponse, HTMLResponse, PlainTextResponse, Re
                                Response, StreamingResponse)
 from fastapi.templating import Jinja2Templates
 
+from . import coexp
 from . import expression as ex
+from . import news
+from . import markers as mk
 from . import search
+from . import stable as st
 from .catalog import DATA_DIR, FILE_TYPES, WEBSERVER_TSV, catalog, metadata_table
 
 # ---- Settings (override with environment variables, see INSTRUCTIONS) -------------
 LOGO_PATH = Path(os.environ.get("PLANTX_LOGO", "/vol/data/datasets/PlantXpresso_logo.png"))
+NEWS_LOGO_PATH = Path(os.environ.get("PLANTX_NEWS_LOGO", "/vol/data/datasets/PlantXpresso_news_logo.png"))
 PUBLIC_URL = os.environ.get("PLANTX_PUBLIC_URL", "").rstrip("/")   # only needed if CLI links look wrong
 MAX_ARCHIVES = int(os.environ.get("PLANTX_MAX_ARCHIVES", "3"))      # parallel .tar.gz builds per worker
 
@@ -59,9 +76,13 @@ LEVELS = ("species", "family", "order", "all")
 
 # The tab bar: (key, label, URL). To add a tab later: add a line here, a route, a template.
 TABS = [
-    ("download", "Download", "/"),
+    ("home", "Home", "/"),
+    ("download", "Download", "/download"),
     ("expression", "Expression analysis", "/expression"),
     ("pca", "PCA", "/pca"),
+    ("markers", "Tissue specific markers", "/markers"),
+    ("stable", "Stably expressed transcripts", "/stable"),
+    ("coexpression", "Coexpression analysis", "/coexpression"),
     ("metadata", "Species metadata", "/metadata"),
 ]
 
@@ -75,8 +96,20 @@ def render(request, template, active, **context):
     Fill an HTML template. `active` = which tab is highlighted ("download", "metadata", ...).
     `base` = URL prefix, in case the site runs under a sub-path.
     """
+    species = catalog.get().species
     context.update(request=request, base=request.scope.get("root_path", ""), file_types=FILE_TYPES,
-                   tabs=TABS, active=active)
+                   tabs=TABS, active=active,
+                   # for the drop-down menus: which species can use which toggle option
+                   #   outlier_species["all"] / ["repr"]: species with outlier labels for that set
+                   #   repr_species: species that have a primary-transcript file (.repr.tpms.tsv)
+                   outlier_species={t: {n for n, sp in species.items() if ex.has_outliers(sp, t)}
+                                    for t in ex.TRANSCRIPT_SETS},
+                   repr_species={n for n, sp in species.items() if ex.has_transcripts(sp, "repr")})
+    # every page gets the toggle settings, so the toggle templates work on any (future) tab
+    context.setdefault("outliers", "none")
+    context.setdefault("outliers_ok", False)
+    context.setdefault("transcripts", "all")
+    context.setdefault("transcripts_ok", False)
     return templates.TemplateResponse(request, template, context)
 
 
@@ -168,6 +201,13 @@ def stream_tar_gz(files, name):
 
 # ================================================================= pages ============
 @app.get("/", response_class=HTMLResponse)
+def home(request: Request):
+    """Home tab: welcome + News and Updates (from the news file, re-read at every visit)."""
+    return render(request, "home.html", "home", news_items=news.read_news(),
+                  news_logo=NEWS_LOGO_PATH.is_file())
+
+
+@app.get("/download", response_class=HTMLResponse)
 def index(request: Request):
     cat = catalog.get()
     return render(request, "index.html", "download", tree=cat.tree, n_species=len(cat.species))
@@ -238,12 +278,35 @@ def send(content, media_type, filename, download):
 MEDIA = {"png": "image/png", "svg": "image/svg+xml", "tsv": "text/tab-separated-values"}
 
 
-def gene_block(sp, gene):
+def transcript_set(sp, transcripts):
+    """
+    The transcript toggle of one page: "repr" (primary transcripts, .repr.tpms.tsv) if that
+    was asked for AND this species has that file, otherwise "all" (.tpms.tsv).
+    Like the outlier toggle, it lives only in the URL of a page (?transcripts=repr).
+    """
+    if transcripts == "repr" and sp is not None and ex.has_transcripts(sp, "repr"):
+        return "repr"
+    return "all"
+
+
+def outlier_level(sp, outliers, transcripts="all"):
+    """
+    The outlier toggle of one page: "1SD", "2SD" or "3SD" if that was asked for AND this
+    species has outlier labels for this transcript set, otherwise "none" (= use all samples).
+    The toggle value lives only in the URL of a page (?outliers=1SD), and the tab links
+    carry no ?outliers=..., so every tab starts at "none" and tabs never share the setting.
+    """
+    if outliers in ex.OUTLIER_LEVELS and sp is not None and ex.has_outliers(sp, transcripts):
+        return outliers
+    return "none"
+
+
+def gene_block(sp, gene, outliers="none"):
     """
     Everything the shared gene block (_gene_block.html) needs: the expression result
     and its statistics table. Used by the Expression tab and by search results.
     """
-    result = ex.gene_expression(sp, gene)            # raises LookupError if not found
+    result = ex.gene_expression(sp, gene, outliers)  # raises LookupError if not found
     stats = [("All samples", ex.summary(result.values))]
     if result.tissue_wise:
         stats += [(label, ex.summary(values)) for label, values in result.groups]
@@ -251,14 +314,17 @@ def gene_block(sp, gene):
 
 
 @app.get("/expression", response_class=HTMLResponse)
-def expression_page(request: Request, species: str = "", gene: str = "", scale: bool = False):
+def expression_page(request: Request, species: str = "", gene: str = "", scale: bool = False,
+                    outliers: str = "none"):
     """Expression tab. Without a gene: just the form. With a gene: stats + plot + downloads."""
     context = dict(species_list=all_species(), species=species, gene=gene.strip(), scale=scale,
                    result=None, stats=[], error=None, suggestions=[], **search_form())
-    if species and gene.strip():
+    if species:
         sp = species_or_404(species)
+        context.update(outliers=outlier_level(sp, outliers), outliers_ok=ex.has_outliers(sp))
+    if species and gene.strip():
         try:
-            context.update(gene_block(sp, gene.strip()))
+            context.update(gene_block(sp, gene.strip(), context["outliers"]))
             context["gene"] = context["result"].gene     # the real ID, if the typed one was resolved
         except LookupError as e:
             context["error"] = str(e)
@@ -278,15 +344,18 @@ def api_genes(species: str, q: str = ""):
 
 @app.get("/expression/plot")
 def expression_plot(species: str, gene: str, fmt: str = "png", dpi: int = 110,
-                    scale: bool = False, download: bool = False):
+                    scale: bool = False, download: bool = False, outliers: str = "none"):
     sp = species_or_404(species)
     if fmt not in MEDIA:
         raise HTTPException(400, "fmt must be png, svg or tsv")
+    level = outlier_level(sp, outliers)
     try:
-        result = ex.gene_expression(sp, gene)
+        result = ex.gene_expression(sp, gene, level)
     except LookupError as e:
         raise HTTPException(404, str(e))
     stem = f"{sp.name}_{sp.version}_{result.gene}_expression"
+    if level != "none":
+        stem += f"_no_{level}_outliers"
     if fmt == "tsv":   # the numbers behind the plot: one line per sample
         labels = ex.read_tissue_labels(ex.tissue_metadata_path(sp))
         lines = ["run_accession\ttissue\tTPM"] + [
@@ -297,37 +366,312 @@ def expression_plot(species: str, gene: str, fmt: str = "png", dpi: int = 110,
     return send(content, MEDIA[fmt], f"{stem}.{fmt}", download)
 
 
+def pca_missing_reason(sp, level, transcripts="all"):
+    """Why there is no PCA for this species / outlier level / transcript set: a message for the user."""
+    folder = ex.cache_dir(sp)
+    built = folder / "sources.txt"                       # written last by build_cache.py
+    if not built.is_file():
+        return f"The PCA for {sp.display_name} is still being prepared. Please try again later."
+    if not ex.pca_dir(sp, transcripts).is_dir():         # built before this transcript set existed
+        return (f"The PCA of {ex.TRANSCRIPT_SETS[transcripts]['label'].lower()} for {sp.display_name} "
+                "is still being prepared. Please try again later.")
+    if level != "none" and ex.outlier_path(sp, transcripts).stat().st_mtime > built.stat().st_mtime:
+        return (f"The PCA without {level} outliers for {sp.display_name} is still being prepared "
+                "(new outlier labels). Please try again later.")
+    samples = set((folder / "samples.txt").read_text().split())
+    labels = ex.read_tissue_labels(ex.tissue_metadata_path(sp))
+    if not labels:                                       # no labels: build_cache.py uses all samples
+        return f"No PCA for {sp.display_name}: too few samples ({len(samples)} samples, at least 3 are needed)."
+    labelled = {s for s in samples if s in labels}
+    if level == "none":
+        return (f"No PCA for {sp.display_name}: too few labelled samples "
+                f"({len(labelled)} labelled samples, at least 3 are needed).")
+    left = len(labelled - ex.outlier_samples(sp, level, transcripts))
+    return (f"No PCA for {sp.display_name} without {level} outliers: too few labelled samples left "
+            f"({left} labelled samples after removing the outliers, at least 3 are needed).")
+
+
 @app.get("/pca", response_class=HTMLResponse)
-def pca_page(request: Request, species: str = ""):
+def pca_page(request: Request, species: str = "", outliers: str = "none", transcripts: str = "all"):
     context = dict(species_list=all_species(), species=species, pca=None, error=None)
     if species:
         sp = species_or_404(species)
-        pca = ex.load_pca(sp)
-        if pca is None:
-            context["error"] = (f"No PCA available for {sp.display_name} yet "
-                                "(still being prepared, or too few samples).")
+        t = transcript_set(sp, transcripts)
+        level = outlier_level(sp, outliers, t)
+        context.update(transcripts=t, transcripts_ok=ex.has_transcripts(sp, "repr"),
+                       outliers=level, outliers_ok=ex.has_outliers(sp, t))
+        full, pca = ex.load_pca(sp, "none", t), ex.load_pca(sp, level, t)   # all samples / chosen level
+        if full is None or pca is None:
+            context["error"] = pca_missing_reason(sp, "none" if full is None else level, t)
         else:
             rows, variance = pca
-            context["pca"] = dict(n_samples=len(rows),
+            context["pca"] = dict(n_samples=len(rows), removed=len(full[0]) - len(rows),
                                   n_tissues=len({r["tissue"] for r in rows}),
                                   variance=[v * 100 for v in variance])
     return render(request, "pca.html", "pca", **context)
 
 
 @app.get("/pca/plot")
-def pca_plot(species: str, fmt: str = "png", dpi: int = 110, download: bool = False):
+def pca_plot(species: str, fmt: str = "png", dpi: int = 110, download: bool = False,
+             outliers: str = "none", transcripts: str = "all"):
     sp = species_or_404(species)
     if fmt not in MEDIA:
         raise HTTPException(400, "fmt must be png, svg or tsv")
-    pca = ex.load_pca(sp)
-    if pca is None:
-        raise HTTPException(404, "No PCA available for this species")
-    stem = f"{sp.name}_{sp.version}_PCA"
-    if fmt == "tsv":   # the precomputed coordinates, exactly as stored
-        return send((ex.cache_dir(sp) / "pca.tsv").read_bytes(), MEDIA["tsv"], f"{stem}.tsv", download)
+    t = transcript_set(sp, transcripts)
+    level = outlier_level(sp, outliers, t)
+    full, pca = ex.load_pca(sp, "none", t), ex.load_pca(sp, level, t)   # all samples / chosen level
+    if full is None or pca is None:
+        raise HTTPException(404, pca_missing_reason(sp, "none" if full is None else level, t))
     rows, variance = pca
-    content = ex.figure_bytes(ex.pca_figure(sp, rows, variance), fmt, min(dpi, 600))
+    stem = (f"{sp.name}_{sp.version}_PCA" + ("_primary_transcripts" if t == "repr" else "")
+            + (f"_no_{level}_outliers" if level != "none" else ""))
+    if fmt == "tsv":   # the precomputed coordinates of this level, exactly as stored
+        pca_name, _ = ex.pca_file_names(level)
+        return send((ex.pca_dir(sp, t) / pca_name).read_bytes(), MEDIA["tsv"], f"{stem}.tsv", download)
+    fig = ex.pca_figure(sp, rows, variance, full[0], len(full[0]) - len(rows), level, t)
+    content = ex.figure_bytes(fig, fmt, min(dpi, 600))
     return send(content, MEDIA[fmt], f"{stem}.{fmt}", download)
+
+
+@app.get("/pca/outliers")
+def pca_outliers_file(species: str, transcripts: str = "all"):
+    """The outlier label file (run_accession, 1SD_outlier, 2SD_outlier, 3SD_outlier)."""
+    sp = species_or_404(species)
+    t = transcript_set(sp, transcripts)
+    if not ex.has_outliers(sp, t):
+        raise HTTPException(404, "No outlier labels for this species")
+    name = f"{sp.name}_{sp.version}" + ("_primary_transcripts" if t == "repr" else "") + "_outlier_labels.tsv"
+    return FileResponse(ex.outlier_path(sp, t), media_type="text/tab-separated-values", filename=name)
+
+
+# ======================================================= marker genes tab ===========
+ALL_TISSUES = "ALL_TISSUES"      # value of the "All tissue types" choice in the tissue drop-down
+
+
+def marker_data(sp, level, transcripts):
+    """(MarkerData, None) if marker genes can be computed, otherwise (None, message for the user)."""
+    name = sp.display_name
+    if not ex.read_tissue_labels(ex.tissue_metadata_path(sp)):
+        return None, f"No marker genes for {name}: this species has no tissue labels."
+    data = mk.load(sp, level, transcripts)
+    if data is None:                                     # cache not (re)built yet for this setting
+        return None, f"The marker gene tables for {name} are still being prepared. Please try again later."
+    if data.medians is None:
+        setting = f" without {level} outliers" if level != "none" else ""
+        n_eff = sum(n >= mk.MIN_SAMPLES for _, n in data.counts)
+        labelled = ", ".join(f"{t} ({n})" for t, n in data.counts)
+        return None, (f"No marker genes for {name}{setting}: only {n_eff} tissue type(s) have at least "
+                      f"{mk.MIN_SAMPLES} samples, at least {mk.MIN_TISSUES} are needed. "
+                      f"Labelled samples per tissue type: {labelled}.")
+    return data, None
+
+
+def marker_results(data, tissue, ratio):
+    """[(tissue, marker rows), ...] for one tissue or for all effective tissues."""
+    chosen = data.tissues if tissue == ALL_TISSUES else [tissue]
+    return [(t, mk.find_markers(data, t, ratio)) for t in chosen]
+
+
+def marker_settings(sp, outliers, transcripts, ratio):
+    """Check the toggles of the marker tab: (transcript set, outlier level, ratio)."""
+    t = transcript_set(sp, transcripts)
+    return t, outlier_level(sp, outliers, t), ratio if ratio in mk.RATIOS else mk.RATIOS[0]
+
+
+@app.get("/markers", response_class=HTMLResponse)
+def markers_page(request: Request, species: str = "", tissue: str = "", ratio: int = 2,
+                 outliers: str = "none", transcripts: str = "all"):
+    """Tissue specific markers tab: species, tissue, toggles -> table(s) of marker genes."""
+    context = dict(species_list=all_species(), species=species, tissue="", ratio=ratio,
+                   ratios=mk.RATIOS, all_tissues=ALL_TISSUES, data=None, results=[], error=None,
+                   note=None, min_tpm=mk.MIN_TPM, min_samples=mk.MIN_SAMPLES, min_tissues=mk.MIN_TISSUES)
+    if species:
+        sp = species_or_404(species)
+        t, level, ratio = marker_settings(sp, outliers, transcripts, ratio)
+        context.update(transcripts=t, transcripts_ok=ex.has_transcripts(sp, "repr"),
+                       outliers=level, outliers_ok=ex.has_outliers(sp, t), ratio=ratio)
+        data, error = marker_data(sp, level, t)
+        context.update(data=data, error=error)
+        if data is not None and tissue:
+            if tissue == ALL_TISSUES or tissue in data.tissues:
+                context.update(tissue=tissue, results=marker_results(data, tissue, ratio))
+            else:                                        # e.g. too few samples left at this outlier level
+                context["note"] = (f"'{tissue}' is not available with these settings "
+                                   f"(fewer than {mk.MIN_SAMPLES} samples). Please choose another tissue.")
+    return render(request, "markers.html", "markers", **context)
+
+
+@app.get("/markers/download")
+def markers_download(species: str, tissue: str, ratio: int = 2, outliers: str = "none",
+                     transcripts: str = "all"):
+    """The marker table(s) of the page, as TSV (all genes passing the cutoff)."""
+    sp = species_or_404(species)
+    t, level, ratio = marker_settings(sp, outliers, transcripts, ratio)
+    data, error = marker_data(sp, level, t)
+    if data is None:
+        raise HTTPException(404, error)
+    if tissue != ALL_TISSUES and tissue not in data.tissues:
+        raise HTTPException(404, f"Tissue '{tissue}' is not available with these settings")
+    name = (f"{sp.name}_{sp.version}_markers_" + ("all_tissues" if tissue == ALL_TISSUES else re.sub(r"[^A-Za-z0-9]+", "_", tissue))
+            + f"_{ratio}x" + ("_primary_transcripts" if t == "repr" else "")
+            + (f"_no_{level}_outliers" if level != "none" else "") + ".tsv")
+    return send(mk.markers_tsv(marker_results(data, tissue, ratio)), MEDIA["tsv"], name, True)
+
+
+# =============================================== stably expressed transcripts tab ===
+def stable_data(sp, level, transcripts):
+    """(StableData, None) if at least one tissue can be analysed, otherwise (None, message)."""
+    name = sp.display_name
+    if not ex.read_tissue_labels(ex.tissue_metadata_path(sp)):
+        return None, f"No stably expressed transcripts for {name}: this species has no tissue labels."
+    data = st.load(sp, level, transcripts)
+    if data is None:                                     # cache not (re)built yet for this setting
+        return None, f"The tables for {name} are still being prepared. Please try again later."
+    if not data.tissues:
+        setting = f" without {level} outliers" if level != "none" else ""
+        labelled = ", ".join(f"{t} ({n})" for t, n in data.counts)
+        return None, (f"No stably expressed transcripts for {name}{setting}: no tissue type has at least "
+                      f"{st.MIN_SAMPLES} samples. Labelled samples per tissue type: {labelled}.")
+    return data, None
+
+
+def stable_settings(sp, outliers, transcripts, ranking):
+    """Check the toggles of the stable tab: (transcript set, outlier level, ranking)."""
+    t = transcript_set(sp, transcripts)
+    return t, outlier_level(sp, outliers, t), ranking if ranking in st.RANKINGS else "top50"
+
+
+@app.get("/stable", response_class=HTMLResponse)
+def stable_page(request: Request, species: str = "", tissue: str = "", ranking: str = "top50",
+                outliers: str = "none", transcripts: str = "all"):
+    """Stably expressed transcripts tab: species, tissue, toggles -> ranked table."""
+    context = dict(species_list=all_species(), species=species, tissue="", ranking="top50",
+                   rankings=st.RANKINGS, data=None, rows=[], n_pass=0, error=None, note=None,
+                   min_samples=st.MIN_SAMPLES, min_tpm=st.MIN_TPM, min_percent=round(st.MIN_FRACTION * 100))
+    if species:
+        sp = species_or_404(species)
+        t, level, ranking = stable_settings(sp, outliers, transcripts, ranking)
+        context.update(transcripts=t, transcripts_ok=ex.has_transcripts(sp, "repr"),
+                       outliers=level, outliers_ok=ex.has_outliers(sp, t), ranking=ranking)
+        data, error = stable_data(sp, level, t)
+        context.update(data=data, error=error)
+        if data is not None and tissue:
+            if tissue in data.tissues:
+                rows, n_pass = st.ranked(data, tissue, ranking)
+                context.update(tissue=tissue, rows=rows, n_pass=n_pass)
+            else:                                        # e.g. too few samples left at this outlier level
+                context["note"] = (f"'{tissue}' is not available with these settings "
+                                   f"(fewer than {st.MIN_SAMPLES} samples). Please choose another tissue.")
+    return render(request, "stable.html", "stable", **context)
+
+
+@app.get("/stable/download")
+def stable_download(species: str, tissue: str, ranking: str = "top50", outliers: str = "none",
+                    transcripts: str = "all"):
+    """The table of the page, as TSV."""
+    sp = species_or_404(species)
+    t, level, ranking = stable_settings(sp, outliers, transcripts, ranking)
+    data, error = stable_data(sp, level, t)
+    if data is None:
+        raise HTTPException(404, error)
+    if tissue not in data.tissues:
+        raise HTTPException(404, f"Tissue '{tissue}' is not available with these settings")
+    rows, _ = st.ranked(data, tissue, ranking)
+    name = (f"{sp.name}_{sp.version}_stable_{re.sub(r'[^A-Za-z0-9]+', '_', tissue)}_"
+            + ("top50_by_CV" if ranking == "top50" else "CV_below_25")
+            + ("_primary_transcripts" if t == "repr" else "")
+            + (f"_no_{level}_outliers" if level != "none" else "") + ".tsv")
+    return send(st.stable_tsv(rows), MEDIA["tsv"], name, True)
+
+
+# ======================================================= coexpression tab ===========
+def coexp_context(species="", text="", errors=None):
+    """What coexpression.html needs; the analysis parts are filled in by coexpression_page()."""
+    return dict(species_list=all_species(), species=species, text=text, errors=errors or [],
+                message=None, resolved=[], results=None, query="", top_n=coexp.TOP_N,
+                max_ids=coexp.MAX_IDS, min_samples=coexp.MIN_SAMPLES, max_input=coexp.MAX_INPUT,
+                r_cut=coexp.R_CUT, p_cut=coexp.P_CUT, exp_cut=coexp.EXP_CUT)
+
+
+def coexp_unavailable(sp, transcripts):
+    """Message if co-expression can't be run for this species / transcript set, else None."""
+    if coexp.available(sp, transcripts):
+        return None
+    n = coexp.n_samples(sp, transcripts)
+    label = ex.TRANSCRIPT_SETS[transcripts]["label"].lower()
+    if n is not None and n < coexp.MIN_SAMPLES:
+        return (f"Co-expression analysis needs at least {coexp.MIN_SAMPLES} samples; {sp.display_name} "
+                f"has {n} ({label}).")
+    return f"The co-expression data of {sp.display_name} ({label}) are still being prepared. Please try again later."
+
+
+def run_coexpression(sp, transcripts, typed_ids):
+    """(resolved IDs, results or None, message or None) for a checked list of typed IDs."""
+    message = coexp_unavailable(sp, transcripts)
+    if message:
+        return [], None, message
+    resolved = coexp.resolve_ids(sp, transcripts, typed_ids)
+    real_ids = list(dict.fromkeys(real for _, real, _ in resolved if real))   # unique, in input order
+    if not real_ids:
+        return resolved, None, None
+    try:
+        return resolved, coexp.coexpressed(sp, transcripts, real_ids), None
+    except coexp.Busy:
+        return resolved, None, ("Many co-expression analyses are running right now. "
+                                "Please try again in a minute.")
+
+
+@app.post("/coexpression", response_class=HTMLResponse)
+def coexpression_submit(request: Request, species: str = Form(""), transcripts: str = Form("all"),
+                        ids: str = Form("", max_length=5 * coexp.MAX_INPUT)):   # hard limit; parse_ids explains the real one
+    """The form: check the input; if fine, go to the result page (an address that can be bookmarked)."""
+    sp = catalog.get().species.get(species)
+    typed, errors = coexp.parse_ids(ids)
+    if sp is None:
+        errors.insert(0, "Choose a species from the list.")
+    if errors:
+        t = transcript_set(sp, transcripts)
+        context = coexp_context(species if sp else "", ids, errors)
+        context.update(transcripts=t, transcripts_ok=sp is not None and ex.has_transcripts(sp, "repr"))
+        return render(request, "coexpression.html", "coexpression", **context)
+    query = urlencode([("species", sp.name), ("transcripts", transcript_set(sp, transcripts)),
+                       ("ids", ",".join(typed))])
+    # 303 = "now go to this page with GET"; refreshing it never resubmits the form
+    return RedirectResponse(f"{request.scope.get('root_path', '')}/coexpression?{query}", status_code=303)
+
+
+@app.get("/coexpression", response_class=HTMLResponse)
+def coexpression_page(request: Request, species: str = "", transcripts: str = "all", ids: str = ""):
+    """Without ids: the empty form. With ids: compute and show the co-expressed transcripts."""
+    context = coexp_context(species)
+    if species:
+        sp = species_or_404(species)
+        t = transcript_set(sp, transcripts)
+        context.update(transcripts=t, transcripts_ok=ex.has_transcripts(sp, "repr"))
+        if ids:
+            typed, errors = coexp.parse_ids(ids.replace(",", "\n"))
+            context.update(text="\n".join(typed), errors=errors)
+            if not errors:
+                resolved, results, message = run_coexpression(sp, t, typed)
+                context.update(resolved=resolved, results=results, message=message,
+                               query=urlencode([("species", sp.name), ("transcripts", t), ("ids", ",".join(typed))]))
+    return render(request, "coexpression.html", "coexpression", **context)
+
+
+@app.get("/coexpression/download")
+def coexpression_download(species: str, ids: str, transcripts: str = "all"):
+    """All co-expressed transcripts of the result page as TSV (computed again, nothing is stored)."""
+    sp = species_or_404(species)
+    t = transcript_set(sp, transcripts)
+    typed, errors = coexp.parse_ids(ids.replace(",", "\n"))
+    if errors:
+        raise HTTPException(400, " ".join(errors))
+    resolved, results, message = run_coexpression(sp, t, typed)
+    if results is None:
+        raise HTTPException(503 if message and "try again in a minute" in message else 404,
+                            message or "None of the IDs was found.")
+    name = f"{sp.name}_{sp.version}_coexpression" + ("_primary_transcripts" if t == "repr" else "") + ".tsv"
+    return send(coexp.coexp_tsv(results), MEDIA["tsv"], name, True)
 
 
 # =========================================================== sequence search ========
@@ -373,16 +717,17 @@ def search_submit(request: Request, species: str = Form(""), seq_type: str = For
 
 
 @app.get("/search/{job_id}", response_class=HTMLResponse)
-def search_job_page(request: Request, job_id: str, scale: bool = False):
+def search_job_page(request: Request, job_id: str, scale: bool = False, outliers: str = "none"):
     job = search.read_job(job_id)
     if job is None:
         raise HTTPException(404, "Search not found (results are kept for 7 days).")
     sp = catalog.get().species.get(job["species"])
-    context = dict(job=job, sp=sp, note=SEARCH_NOTE, block=None, block_error=None, scale=scale)
+    context = dict(job=job, sp=sp, note=SEARCH_NOTE, block=None, block_error=None, scale=scale,
+                   outliers=outlier_level(sp, outliers), outliers_ok=sp is not None and ex.has_outliers(sp))
     if job["status"] == "done" and job["hits"] and sp is not None:
         top = job["hits"][0]["id"]               # highest bit score
         try:
-            block = gene_block(sp, top)
+            block = gene_block(sp, top, context["outliers"])
             block.update(species=sp.name, gene=top)
             context["block"] = block
         except LookupError as e:
@@ -448,6 +793,13 @@ def logo():
     return FileResponse(LOGO_PATH, headers={"Cache-Control": "public, max-age=86400"})
 
 
+@app.get("/news-logo.png")
+def news_logo():
+    if not NEWS_LOGO_PATH.is_file():
+        raise HTTPException(404, "News logo not found")
+    return FileResponse(NEWS_LOGO_PATH, headers={"Cache-Control": "public, max-age=3600"})
+
+
 # ============================================================ API/status ============
 @app.get("/api/species")
 def api_species():
@@ -467,8 +819,17 @@ def status():
             "metadata_tsv_found": catalog.columns != [],
             "metadata_webserver_tsv_found": WEBSERVER_TSV.is_file(),
             "logo_found": LOGO_PATH.is_file(),
+            "news_logo_found": NEWS_LOGO_PATH.is_file(),
+            "news_file_found": news.NEWS_FILE.is_file(),
             "expression_cache_missing": [s for s in sorted(cat.species)
                                          if not (ex.cache_dir(cat.species[s]) / "expr.npy").is_file()],
+            # outlier labels made before the tissue labels last changed: re-run do_pca.py for these
+            # (" (primary)" = the repr/ labels of the primary transcripts)
+            "outlier_labels_outdated": [s + ("" if t == "all" else " (primary)")
+                                        for s, sp in sorted(cat.species.items()) for t in ex.TRANSCRIPT_SETS
+                                        if ex.has_outliers(sp, t) and ex.tissue_metadata_path(sp).is_file()
+                                        and ex.outlier_path(sp, t).stat().st_mtime
+                                        < ex.tissue_metadata_path(sp).stat().st_mtime],
             "warnings": cat.problems}
 # ================================================== serving under a sub-path =======
 # SimpleVM forwards  https://simplevm.bi.denbi.de/<name>/...  to this app WITH "/<name>"

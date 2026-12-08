@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Command-line download – PlantXpresso{% endblock %}
 {% block content %}
-<p><a href="{{ base }}/">&larr; all species</a></p>
+<p><a href="{{ base }}/download">&larr; all species</a></p>
 <h1>Command-line download:
   {% if level == "all" %}entire collection{% else %}{{ level }} <i>{{ name.replace("_", " ") }}</i>{% endif %}</h1>
 

@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}PlantXpresso{% endblock %}
+{% block content %}
+<style>
+  .welcome { display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
+  .welcome img { height: 200px; width: 200px; object-fit: contain; }
+  .welcome h1 { margin: 0; color: var(--green); font-size: 2.2rem; }
+  .news-head { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
+  .news-head img { height: 144px; width: auto; object-fit: contain; }
+  .news-head h2 { margin: 0; }
+  .news-item { border-top: 1px solid var(--border); padding: 12px 0 4px; }
+  .news-head + .news-item { border-top: none; }       /* no line above the first item */
+  .news-item h3 { margin: 0 0 6px; font-size: 1.05rem; }
+  .news-item .date { color: #667; font-weight: 400; margin-right: 8px; }
+  .news-item p { margin: 0 0 8px; }
+</style>
+
+<div class="panel welcome">
+  <img src="{{ base }}/logo.png" alt="PlantXpresso logo" onerror="this.style.display='none'">
+  <h1>Welcome to PlantXpresso</h1>
+</div>
+
+<div class="panel">
+  <div class="news-head">
+    {% if news_logo %}<img src="{{ base }}/news-logo.png" alt="">{% endif %}
+    <h2>News and Updates</h2>
+  </div>
+  {% for item in news_items %}
+  <div class="news-item">
+    <h3>{% if item.date %}<span class="date">{{ item.date }}</span>{% endif %}{{ item.title }}</h3>
+    {% for paragraph in item.paragraphs %}<p>{{ paragraph }}</p>{% endfor %}
+  </div>
+  {% else %}
+  <p class="legend">No news yet.</p>
+  {% endfor %}
+</div>
+{% endblock %}

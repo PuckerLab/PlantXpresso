@@ -1,0 +1,53 @@
+{#  Shared piece: the transcript toggle  All transcripts | Primary transcripts.
+    Put  {% include "_transcripts_toggle.html" %}  INSIDE the <form> of any tab, BEFORE the
+    outlier toggle (the outlier toggle depends on it: each set has its own outlier labels).
+    Needs: transcripts ("all" or "repr") and transcripts_ok (True if the species has a
+           .repr.tpms.tsv); render() in main.py always provides both.
+    The choice is sent as ?transcripts=repr in that page's URL only, so it never carries
+    over to another tab.                                                                  #}
+<span class="seg-toggle transcripts-toggle">
+  Transcripts:
+  {% for value, label in [("all", "All"), ("repr", "Primary only")] %}
+  <label><input type="radio" name="transcripts" value="{{ value }}"
+                {{ "checked" if value == transcripts }} {{ "disabled" if value == "repr" and not transcripts_ok }}>
+         <span>{{ label }}</span></label>
+  {% endfor %}
+</span>
+
+<style>
+  /* options look like one bar of buttons; the chosen one is green (shared by all toggles) */
+  .seg-toggle { white-space: nowrap; }
+  .seg-toggle label input { display: none; }
+  .seg-toggle label span { display: inline-block; padding: 2px 10px; border: 1px solid var(--green);
+                           margin-right: -1px; color: var(--green); cursor: pointer; font-size: .85em; }
+  .seg-toggle label:first-of-type span { border-radius: 5px 0 0 5px; }
+  .seg-toggle label:last-of-type span { border-radius: 0 5px 5px 0; }
+  .seg-toggle input:checked + span { background: var(--green); color: white; }
+  .seg-toggle input:disabled + span { opacity: .35; cursor: not-allowed; }
+  .seg-toggle .legend { margin-left: 8px; white-space: normal; }
+</style>
+
+<script>
+// 1. When a different species is chosen, allow "Primary only" only if it has a primary-
+//    transcript file (<option data-repr="yes">); otherwise switch back to "All".
+// 2. Clicking an option re-submits the form right away (if the form is complete).
+document.querySelectorAll(".transcripts-toggle").forEach(box => {
+  if (box.dataset.ready) return;                    // already set up (include used twice)
+  box.dataset.ready = "yes";
+  const form = box.closest("form");
+  const select = form.querySelector('select[name="species"]');   // missing on pages with a fixed species
+  const radios = box.querySelectorAll("input");
+
+  function update() {
+    const option = select.selectedOptions[0];
+    const ok = option && option.dataset.repr === "yes";
+    radios[1].disabled = !ok;
+    if (!ok) radios[0].checked = true;              // back to "All"
+  }
+  if (select) { select.addEventListener("change", update); update(); }
+
+  radios.forEach(r => r.addEventListener("change", () => {
+    if (form.checkValidity()) form.submit();
+  }));
+});
+</script>

@@ -1,0 +1,117 @@
+{% extends "base.html" %}
+{% block title %}Tissue specific markers – PlantXpresso{% endblock %}
+{% block content %}
+
+{# Every choice is sent to this same page: /markers?species=...&tissue=...&ratio=3&outliers=...&transcripts=... #}
+<form class="panel" method="get" action="{{ base }}/markers" id="marker-form">
+  <p>
+    <label>Species
+      <select name="species" required>
+        <option value="">choose a species</option>
+        {% include "_species_options.html" %}
+      </select>
+    </label>
+    &nbsp;
+    <label>Tissue
+      <select name="tissue" {{ "disabled" if not data }}>
+        <option value="">{{ "choose a tissue" if data else "choose a species first" }}</option>
+        {% if data %}
+        <option value="{{ all_tissues }}" {{ "selected" if tissue == all_tissues }}>All tissue types</option>
+        {% for t in data.tissues %}
+        <option value="{{ t }}" {{ "selected" if t == tissue }}>{{ t }} (n={{ data.n_samples[t] }})</option>
+        {% endfor %}
+        {% endif %}
+      </select>
+    </label>
+  </p>
+  <p>
+    {% include "_transcripts_toggle.html" %}
+    &nbsp;
+    {% include "_outlier_toggle.html" %}
+    &nbsp;
+    {# ratio cutoff: same look and behaviour as the other toggles #}
+    <span class="seg-toggle ratio-toggle">
+      Min. ratio:
+      {% for r in ratios %}
+      <label><input type="radio" name="ratio" value="{{ r }}" {{ "checked" if r == ratio }}
+                    onchange="if (this.form.checkValidity()) this.form.submit()"><span>{{ r }}x</span></label>
+      {% endfor %}
+    </span>
+  </p>
+  <p class="legend">
+    Uses only samples with a tissue label, and only tissue types with at least {{ min_samples }} samples;
+    at least {{ min_tissues }} such tissue types are needed.
+    A marker of a tissue has a median TPM &ge; {{ min_tpm }} there, and its (median TPM + 1) is more than
+    <i>ratio</i> times higher than in <b>every</b> other tissue type.
+    <b>min ratio</b> = vs. the next-highest tissue, <b>mean ratio</b> = mean over all other tissues,
+    <b>tau</b> = tissue specificity (0 = same everywhere, 1 = only in this tissue), computed from the tissue
+    medians of this species and these settings. Markers are sorted by tau.
+  </p>
+</form>
+
+<script>
+// A new species has other tissues: reload the page for it (tissue list is filled by the server).
+// A tissue choice shows its markers right away.
+(() => {
+  const form = document.getElementById("marker-form");
+  const species = form.querySelector('select[name="species"]');
+  const tissue = form.querySelector('select[name="tissue"]');
+  species.addEventListener("change", () => {
+    tissue.value = "";                                  // the old tissue may not exist in the new species
+    setTimeout(() => { if (form.checkValidity()) form.submit(); }, 0);   // after the toggles have updated
+  });
+  tissue.addEventListener("change", () => form.submit());
+})();
+</script>
+
+{% if error %}<div class="panel">{{ error }}</div>{% endif %}
+{% if note %}<div class="panel">{{ note }}</div>{% endif %}
+
+{% if data and data.small_tissues %}
+<p class="legend">Left out (fewer than {{ min_samples }} samples):
+  {% for t, n in data.small_tissues %}{{ t }} ({{ n }}){{ ", " if not loop.last }}{% endfor %}</p>
+{% endif %}
+
+{% if results %}
+{# the download gets exactly the same settings as this page #}
+{% set q = "species=" ~ species ~ "&tissue=" ~ (tissue|urlencode) ~ "&ratio=" ~ ratio
+           ~ ("&transcripts=repr" if transcripts == "repr" else "")
+           ~ ("&outliers=" ~ outliers if outliers != "none" else "") %}
+<div class="panel">
+  <p>
+    {{ "Primary transcripts" if transcripts == "repr" else "All transcripts" }}
+    &middot; {{ "no outlier removal" if outliers == "none" else outliers ~ " outliers removed" }}
+    &middot; min. ratio {{ ratio }}x
+    &middot; {{ data.tissues|length }} tissue types compared
+    &nbsp; <a class="btn" href="{{ base }}/markers/download?{{ q }}">Download table (TSV)</a>
+  </p>
+</div>
+
+<style>
+  .marker-wrap { overflow: auto; max-height: 60vh; border: 1px solid var(--border); border-radius: 6px; }
+  table.markers th { width: auto; position: sticky; top: 0; background: var(--light); }
+  table.markers td:first-child { font-family: monospace; }
+  table.markers td.num, table.markers th.num { text-align: right; }
+</style>
+
+{% for t, rows in results %}
+<div class="panel">
+  <h3>{{ t }} <span class="count">(n={{ data.n_samples[t] }})</span> &middot;
+      {{ rows|length }} marker gene{{ "" if rows|length == 1 else "s" }} at &gt;{{ ratio }}x</h3>
+  {% if rows %}
+  <div class="marker-wrap">
+    <table class="markers">
+      <tr><th>Transcript ID</th><th class="num">tau</th><th class="num">min ratio</th><th class="num">mean ratio</th></tr>
+      {% for gene, tau, min_ratio, mean_ratio in rows %}
+      <tr><td>{{ gene }}</td><td class="num">{{ "%.3f"|format(tau) }}</td>
+          <td class="num">{{ "%.2f"|format(min_ratio) }}</td><td class="num">{{ "%.2f"|format(mean_ratio) }}</td></tr>
+      {% endfor %}
+    </table>
+  </div>
+  {% else %}
+  <p class="legend">No gene passes these settings for this tissue. Try a lower ratio.</p>
+  {% endif %}
+</div>
+{% endfor %}
+{% endif %}
+{% endblock %}

@@ -6,30 +6,44 @@
   <label>Species
     <select name="species" required>
       <option value="">choose a species</option>
-      {% for sp in species_list %}
-      <option value="{{ sp.name }}" {{ "selected" if sp.name == species }}>{{ sp.display_name }}</option>
-      {% endfor %}
+      {% include "_species_options.html" %}
     </select>
   </label>
   &nbsp;
+  {% include "_transcripts_toggle.html" %}
+  &nbsp;
+  {% include "_outlier_toggle.html" %}
+  &nbsp;
   <button type="submit">Show PCA</button>
-  <p class="legend">Samples with a tissue label; genes with mean TPM &ge; 1; log2(TPM + 1), z-scored per gene.</p>
+  <p class="legend">Samples with a tissue label; genes with mean TPM &ge; 1; log2(TPM + 1), z-scored per gene.
+     With 3SD / 2SD / 1SD, the outlier samples of that level are removed <b>before</b> the PCA is computed.
+     <b>All</b> = all transcripts (.tpms.tsv); <b>Primary only</b> = one primary transcript per gene
+     (.repr.tpms.tsv), with its own outlier labels.</p>
 </form>
 
 {% if error %}<div class="panel">{{ error }}</div>{% endif %}
 
 {% if pca %}
+{# all plot/download links share the same parameters #}
+{% set q = "species=" ~ species ~ ("&transcripts=repr" if transcripts == "repr" else "")
+           ~ ("&outliers=" ~ outliers if outliers != "none" else "") %}
 <div class="panel">
-  <p>{{ pca.n_samples }} samples &middot; {{ pca.n_tissues }} tissue groups &middot;
+  <p>{{ "Primary transcripts" if transcripts == "repr" else "All transcripts" }} &middot; {{ pca.n_samples }} samples &middot; {{ pca.n_tissues }} tissue groups &middot;
      variance explained:
      {% for v in pca.variance[:4] %}PC{{ loop.index }} {{ "%.1f"|format(v) }}%{{ ", " if not loop.last }}{% endfor %}</p>
+  {% if pca.removed %}
+  <p class="legend">{{ pca.removed }} samples flagged as {{ outliers }} outliers were removed before computing this PCA.</p>
+  {% endif %}
 
-  <p style="overflow-x:auto"><img src="{{ base }}/pca/plot?species={{ species }}" alt="PCA plot" style="max-width:100%"></p>
+  <p style="overflow-x:auto"><img src="{{ base }}/pca/plot?{{ q }}" alt="PCA plot" style="max-width:100%"></p>
 
   <p>
-    <a class="btn" href="{{ base }}/pca/plot?species={{ species }}&fmt=png&dpi=600&download=true">Download PNG (600 dpi)</a>
-    <a class="btn" href="{{ base }}/pca/plot?species={{ species }}&fmt=svg&download=true">Download SVG</a>
-    <a class="btn" href="{{ base }}/pca/plot?species={{ species }}&fmt=tsv&download=true">Download PC coordinates (TSV)</a>
+    <a class="btn" href="{{ base }}/pca/plot?{{ q }}&fmt=png&dpi=600&download=true">Download PNG (600 dpi)</a>
+    <a class="btn" href="{{ base }}/pca/plot?{{ q }}&fmt=svg&download=true">Download SVG</a>
+    <a class="btn" href="{{ base }}/pca/plot?{{ q }}&fmt=tsv&download=true">Download PC coordinates (TSV)</a>
+    {% if outliers_ok %}
+    <a class="btn" href="{{ base }}/pca/outliers?species={{ species }}{{ '&transcripts=repr' if transcripts == 'repr' }}">Download outlier labels (TSV)</a>
+    {% endif %}
   </p>
 </div>
 {% endif %}

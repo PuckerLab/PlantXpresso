@@ -8,9 +8,7 @@
   <label>Species
     <select name="species" required>
       <option value="">choose a species</option>
-      {% for sp in species_list %}
-      <option value="{{ sp.name }}" {{ "selected" if sp.name == species }}>{{ sp.display_name }}</option>
-      {% endfor %}
+      {% include "_species_options.html" %}
     </select>
   </label>
   &nbsp;
@@ -23,6 +21,8 @@
   </label>
   &nbsp;
   <label><input type="checkbox" name="scale" value="true" {{ "checked" if scale }}> scale violin width by sample number</label>
+  &nbsp;
+  {% include "_outlier_toggle.html" %}
   &nbsp;
   <button type="submit">Plot</button>
   <p class="legend">Suggestions match anywhere in the ID and ignore upper/lower case and punctuation
@@ -147,7 +147,7 @@ speciesSelect.addEventListener("change", () => show([]));   // new species: old 
   {% if suggestions %}
   <p>Similar IDs:
     {% for g in suggestions %}
-      <a href="{{ base }}/expression?species={{ species }}&gene={{ g|urlencode }}">{{ g }}</a>{{ "," if not loop.last }}
+      <a href="{{ base }}/expression?species={{ species }}&gene={{ g|urlencode }}{{ '&outliers=' ~ outliers if outliers != 'none' }}">{{ g }}</a>{{ "," if not loop.last }}
     {% endfor %}
   </p>
   {% endif %}

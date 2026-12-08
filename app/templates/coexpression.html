@@ -1,0 +1,110 @@
+{% extends "base.html" %}
+{% block title %}Coexpression analysis – PlantXpresso{% endblock %}
+{% block content %}
+
+{#  The form is sent with POST (the pasted text can be long); the server checks it and then
+    opens the result page /coexpression?species=...&transcripts=...&ids=A,B,C (bookmarkable). #}
+<form class="panel" method="post" action="{{ base }}/coexpression" id="coexp-form">
+  <p>
+    <label>Species
+      <select name="species" required>
+        <option value="">choose a species</option>
+        {% include "_species_options.html" %}
+      </select>
+    </label>
+    &nbsp;
+    {% include "_transcripts_toggle.html" %}
+  </p>
+  <p><b>Transcript IDs</b> (at most {{ max_ids }}, one per line) &mdash; paste them, or
+     <label class="btn">load a .txt file<input type="file" id="id-file" accept=".txt,text/plain" hidden></label>
+  </p>
+  <textarea name="ids" rows="6" required maxlength="{{ max_input }}"
+            placeholder="AT1G01010&#10;AT5G08640">{{ text }}</textarea>
+  {% if errors %}
+  <div class="coexp-errors"><b>Please check the input:</b>
+    <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div>
+  {% endif %}
+  <p><button type="submit">Find co-expressed transcripts</button> <span id="busy" class="legend" hidden>Computing&hellip; (a few seconds, longer for species with many samples)</span></p>
+  <p class="legend">
+    Spearman correlation of each ID with every other transcript of the chosen file, over <b>all</b> samples
+    (labelled or not); only for species with at least {{ min_samples }} samples. Co-expression parameters used: r &gt; {{ r_cut }},
+    Bonferroni-adjusted p &lt; {{ p_cut }} (p &times; number of transcripts, at most 1), and TPM summed over all
+    samples &gt; {{ exp_cut }}. IDs are matched ignoring upper/lower case and punctuation, as on the Expression
+    analysis tab.
+  </p>
+</form>
+
+<style>
+  textarea { width: 100%; font-family: monospace; font-size: .9em; padding: 8px;
+             border: 1px solid var(--border); border-radius: 6px; }
+  .coexp-errors { border: 1px solid #c0392b; color: #8e2a1e; border-radius: 6px; padding: 8px 14px; margin: 8px 0; }
+  .coexp-wrap { overflow: auto; max-height: 60vh; border: 1px solid var(--border); border-radius: 6px; }
+  table.coexp th { width: auto; position: sticky; top: 0; background: var(--light); }
+  table.coexp td:nth-child(2) { font-family: monospace; }
+  table.coexp td.num, table.coexp th.num { text-align: right; }
+</style>
+
+<script>
+// "load a .txt file": the file is read HERE, in the browser, and its text put into the box.
+// The server only ever receives text from the box (and checks it), never a file.
+(() => {
+  const form = document.getElementById("coexp-form");
+  const box = form.querySelector('textarea[name="ids"]');
+  const MAX = {{ max_input }};
+  document.getElementById("id-file").addEventListener("change", e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    if (file.size > MAX) { alert("This file is too large: at most {{ max_ids }} IDs, one per line."); e.target.value = ""; return; }
+    const reader = new FileReader();
+    reader.onload = () => { box.value = reader.result; };
+    reader.readAsText(file);
+    e.target.value = "";                               // the same file can be chosen again
+  });
+  form.addEventListener("submit", () => {                // show that something is happening
+    document.getElementById("busy").hidden = false;
+    form.querySelector('button[type="submit"]').disabled = true;
+  });
+})();
+</script>
+
+{% if message %}<div class="panel">{{ message }}</div>{% endif %}
+
+{% for typed, real, suggestions in resolved %}
+  {% if not real %}
+  <div class="panel">'{{ typed }}' was not found in the {{ "primary transcripts" if transcripts == "repr" else "transcripts" }} of this species.
+    {% if suggestions %}Did you mean: {% for g in suggestions %}<code>{{ g }}</code>{{ ", " if not loop.last }}{% endfor %}?{% endif %}
+  </div>
+  {% endif %}
+{% endfor %}
+
+{% if results %}
+<div class="panel">
+  {{ "Primary transcripts" if transcripts == "repr" else "All transcripts" }}
+  &middot; {{ results|length }} ID{{ "" if results|length == 1 else "s" }} analysed
+  &nbsp; <a class="btn" href="{{ base }}/coexpression/download?{{ query }}">Download all results (TSV)</a>
+</div>
+{% for typed, real, suggestions in resolved %}
+{% if real and real in results %}
+{% set rows = results[real] %}
+<div class="panel">
+  <h3><code>{{ real }}</code>{% if real != typed %} <span class="count">(you entered {{ typed }})</span>{% endif %}
+      &middot; {{ "{:,}".format(rows|length) }} co-expressed transcript{{ "" if rows|length == 1 else "s" }}</h3>
+  {% if rows %}
+  {% if rows|length > top_n %}<p class="legend">The {{ top_n }} with the highest r are shown; the TSV has all of them.</p>{% endif %}
+  <div class="coexp-wrap">
+    <table class="coexp">
+      <tr><th class="num">Rank</th><th>Transcript ID</th><th class="num">Spearman r</th><th class="num">Adjusted p-value</th></tr>
+      {% for gene, r, p in rows[:top_n] %}
+      <tr><td class="num">{{ loop.index }}</td><td>{{ gene }}</td><td class="num">{{ "%.4f"|format(r) }}</td>
+          <td class="num">{{ "%.3g"|format(p) }}</td></tr>
+      {% endfor %}
+    </table>
+  </div>
+  {% else %}
+  <p class="legend">No transcript passes the co-expression criteria for this ID.</p>
+  {% endif %}
+</div>
+{% endif %}
+{% endfor %}
+{% endif %}
+{% endblock %}
