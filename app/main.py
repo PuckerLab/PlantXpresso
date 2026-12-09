@@ -15,6 +15,7 @@ Both accept ?types=tpms&types=cds ... to choose file types (none given = all typ
 Tabs (the bar under the header; add a tab = one line in TABS + its route + template):
   /                                       Home tab: welcome + News and Updates (app/news.py)
   /download                               Download tab: browse order -> family -> species
+  /contact                                Contact tab (text from the contact file, app/news.py)
   /metadata                               Metadata tab: the webserver metadata table
   /expression                             Expression tab: violin plot for one gene
   /pca                                    PCA tab: precomputed PCA of one species
@@ -69,6 +70,8 @@ from .catalog import DATA_DIR, FILE_TYPES, WEBSERVER_TSV, catalog, metadata_tabl
 # ---- Settings (override with environment variables, see INSTRUCTIONS) -------------
 LOGO_PATH = Path(os.environ.get("PLANTX_LOGO", "/vol/data/datasets/PlantXpresso_logo.png"))
 NEWS_LOGO_PATH = Path(os.environ.get("PLANTX_NEWS_LOGO", "/vol/data/datasets/PlantXpresso_news_logo.png"))
+# the credit line at the bottom of every page, shown after a "©" (set PLANTX_CREDIT in plantxpresso.env)
+CREDIT = os.environ.get("PLANTX_CREDIT", "PlantXpresso")
 PUBLIC_URL = os.environ.get("PLANTX_PUBLIC_URL", "").rstrip("/")   # only needed if CLI links look wrong
 MAX_ARCHIVES = int(os.environ.get("PLANTX_MAX_ARCHIVES", "3"))      # parallel .tar.gz builds per worker
 
@@ -84,6 +87,7 @@ TABS = [
     ("stable", "Stably expressed transcripts", "/stable"),
     ("coexpression", "Coexpression analysis", "/coexpression"),
     ("metadata", "Species metadata", "/metadata"),
+    ("contact", "Contact", "/contact"),                  # keep this the last tab
 ]
 
 app = FastAPI(title="PlantXpresso")
@@ -98,7 +102,7 @@ def render(request, template, active, **context):
     """
     species = catalog.get().species
     context.update(request=request, base=request.scope.get("root_path", ""), file_types=FILE_TYPES,
-                   tabs=TABS, active=active,
+                   tabs=TABS, active=active, credit=CREDIT,
                    # for the drop-down menus: which species can use which toggle option
                    #   outlier_species["all"] / ["repr"]: species with outlier labels for that set
                    #   repr_species: species that have a primary-transcript file (.repr.tpms.tsv)
@@ -205,6 +209,12 @@ def home(request: Request):
     """Home tab: welcome + News and Updates (from the news file, re-read at every visit)."""
     return render(request, "home.html", "home", news_items=news.read_news(),
                   news_logo=NEWS_LOGO_PATH.is_file())
+
+
+@app.get("/contact", response_class=HTMLResponse)
+def contact(request: Request):
+    """Contact tab: read from the contact file (app/news.py, read_contact) at every visit."""
+    return render(request, "contact.html", "contact", blocks=news.read_contact())
 
 
 @app.get("/download", response_class=HTMLResponse)
@@ -333,13 +343,21 @@ def expression_page(request: Request, species: str = "", gene: str = "", scale: 
 
 
 @app.get("/api/genes")
-def api_genes(species: str, q: str = ""):
+def api_genes(species: str, q: str = "", transcripts: str = "all"):
     """
-    Autocomplete for the Expression tab: up to 20 IDs of this species matching what was typed
-    (anywhere in the ID, ignoring case and punctuation). The browser calls this while the user types.
+    Autocomplete (Expression and Coexpression tabs): up to 20 IDs of this species matching what was
+    typed (anywhere in the ID, ignoring case and punctuation). The browser calls this while the user
+    types. transcripts=repr: IDs of the primary-transcript file instead of all transcripts.
     """
     sp = catalog.get().species.get(species)
-    return ex.suggest_genes(sp, q) if sp else []
+    if sp is None:
+        return []
+    if transcript_set(sp, transcripts) == "all":
+        return ex.suggest_genes(sp, q)
+    try:                                                 # primary transcripts: their own ID list
+        return ex.match_ids(coexp.id_tables(sp, "repr")[2], q)
+    except FileNotFoundError:                            # cache not built yet for this set
+        return []
 
 
 @app.get("/expression/plot")
@@ -821,6 +839,7 @@ def status():
             "logo_found": LOGO_PATH.is_file(),
             "news_logo_found": NEWS_LOGO_PATH.is_file(),
             "news_file_found": news.NEWS_FILE.is_file(),
+            "contact_file_found": news.CONTACT_FILE.is_file(),
             "expression_cache_missing": [s for s in sorted(cat.species)
                                          if not (ex.cache_dir(cat.species[s]) / "expr.npy").is_file()],
             # outlier labels made before the tissue labels last changed: re-run do_pca.py for these

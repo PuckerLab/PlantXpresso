@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Contact – PlantXpresso{% endblock %}
+{% block content %}
+<style>
+  .contact h2 { margin: 18px 0 6px; color: var(--green); font-size: 1.25rem; }
+  .contact h2:first-child { margin-top: 0; }
+  .contact p { margin: 0 0 12px; line-height: 1.5; }
+</style>
+{# The text comes from the contact file (see read_contact in app/news.py) #}
+<div class="panel contact">
+  {% for block in blocks %}
+    {% if block.heading %}<h2>{{ block.heading }}</h2>
+    {% else %}<p>{% for line in block.lines %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}</p>{% endif %}
+  {% else %}
+    <p class="legend">Contact information will be added soon.</p>
+  {% endfor %}
+</div>
+{% endblock %}

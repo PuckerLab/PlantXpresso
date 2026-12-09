@@ -45,6 +45,8 @@
           overflow-x: auto; white-space: pre-wrap; word-break: break-all; position: relative; padding-top: 34px; }
     pre button.copy { position: absolute; top: 6px; right: 6px; }
     .legend { font-size: .9em; color: #556; }
+    footer { border-top: 1px solid var(--border); color: #667; font-size: .85em; text-align: center;
+             padding: 14px 16px 24px; }
   </style>
 </head>
 <body>
@@ -60,5 +62,7 @@
     {% endfor %}
   </nav>
   <main>{% block content %}{% endblock %}</main>
+  {# credit line on every page: "©" + the text of PLANTX_CREDIT (plantxpresso.env) #}
+  <footer>&copy; {{ credit }}</footer>
 </body>
 </html>

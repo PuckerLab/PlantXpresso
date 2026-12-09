@@ -18,8 +18,11 @@
   <p><b>Transcript IDs</b> (at most {{ max_ids }}, one per line) &mdash; paste them, or
      <label class="btn">load a .txt file<input type="file" id="id-file" accept=".txt,text/plain" hidden></label>
   </p>
-  <textarea name="ids" rows="6" required maxlength="{{ max_input }}"
-            placeholder="AT1G01010&#10;AT5G08640">{{ text }}</textarea>
+  <div class="ac-wrap">
+    <textarea name="ids" rows="6" required maxlength="{{ max_input }}" autocomplete="off"
+              placeholder="type 3+ characters per line, e.g. AT5G08640">{{ text }}</textarea>
+    <ul id="id-suggestions" class="ac-list" hidden></ul>
+  </div>
   {% if errors %}
   <div class="coexp-errors"><b>Please check the input:</b>
     <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div>
@@ -27,16 +30,23 @@
   <p><button type="submit">Find co-expressed transcripts</button> <span id="busy" class="legend" hidden>Computing&hellip; (a few seconds, longer for species with many samples)</span></p>
   <p class="legend">
     Spearman correlation of each ID with every other transcript of the chosen file, over <b>all</b> samples
-    (labelled or not); only for species with at least {{ min_samples }} samples. Co-expression parameters used: r &gt; {{ r_cut }},
+    (labelled or not); only for species with at least {{ min_samples }} samples. Co-expressed: r &gt; {{ r_cut }},
     Bonferroni-adjusted p &lt; {{ p_cut }} (p &times; number of transcripts, at most 1), and TPM summed over all
     samples &gt; {{ exp_cut }}. IDs are matched ignoring upper/lower case and punctuation, as on the Expression
-    analysis tab.
+    analysis tab. Method: coexp3.py (Boas Pucker), fast version.
   </p>
 </form>
 
 <style>
   textarea { width: 100%; font-family: monospace; font-size: .9em; padding: 8px;
              border: 1px solid var(--border); border-radius: 6px; }
+  /* suggestion list below the box, same look as on the Expression analysis tab */
+  .ac-wrap { position: relative; }
+  .ac-list { position: absolute; left: 0; top: 100%; z-index: 10; min-width: 320px; max-height: 320px;
+             overflow-y: auto; margin: 2px 0 0; padding: 0; list-style: none; background: white;
+             border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 4px 12px rgba(0,0,0,.12); }
+  .ac-list li { padding: 5px 10px; cursor: pointer; font-family: monospace; white-space: nowrap; }
+  .ac-list li.active, .ac-list li:hover { background: var(--light); }
   .coexp-errors { border: 1px solid #c0392b; color: #8e2a1e; border-radius: 6px; padding: 8px 14px; margin: 8px 0; }
   .coexp-wrap { overflow: auto; max-height: 60vh; border: 1px solid var(--border); border-radius: 6px; }
   table.coexp th { width: auto; position: sticky; top: 0; background: var(--light); }
@@ -60,6 +70,68 @@
     reader.readAsText(file);
     e.target.value = "";                               // the same file can be chosen again
   });
+
+  // Autocomplete, like on the Expression analysis tab, for the LINE being typed:
+  //  1. wait until the user pauses for 200 ms   2. ask /api/genes for IDs matching that line
+  //     (in the chosen species and transcript set)   3. show them below the box
+  //  4. a click (or arrow keys + Enter) replaces that line with the chosen ID and starts a new line
+  const list = document.getElementById("id-suggestions");
+  const species = form.querySelector('select[name="species"]');
+  let timer = null, active = -1;
+
+  function currentLine() {                              // start, end and text of the line with the cursor
+    const pos = box.selectionStart, text = box.value;
+    const start = text.lastIndexOf("\n", pos - 1) + 1;
+    let end = text.indexOf("\n", pos); if (end < 0) end = text.length;
+    return { start, end, text: text.slice(start, end).split("\t")[0].trim() };
+  }
+  function show(ids) {
+    list.innerHTML = "";
+    ids.forEach(id => {
+      const li = document.createElement("li");
+      li.textContent = id;                              // textContent: IDs are shown as plain text
+      li.addEventListener("mousedown", e => { e.preventDefault(); choose(id); });
+      list.appendChild(li);
+    });
+    list.hidden = ids.length === 0;
+    active = -1;
+  }
+  function choose(id) {                                 // put the ID on the current line, go to a new line
+    const line = currentLine(), text = box.value;
+    const after = text.slice(line.end);
+    box.value = text.slice(0, line.start) + id + (after.startsWith("\n") ? after : "\n" + after);
+    const caret = line.start + id.length + 1;
+    box.setSelectionRange(caret, caret);
+    box.focus();
+    show([]);
+  }
+  box.addEventListener("input", () => {
+    clearTimeout(timer);
+    const q = currentLine().text;
+    const set = form.querySelector('input[name="transcripts"]:checked');
+    if (!species.value || q.replace(/[^a-z0-9]/gi, "").length < 3) { show([]); return; }
+    timer = setTimeout(async () => {
+      const url = `{{ base }}/api/genes?species=${encodeURIComponent(species.value)}` +
+                  `&transcripts=${set ? set.value : "all"}&q=${encodeURIComponent(q)}`;
+      const response = await fetch(url);
+      if (response.ok && currentLine().text === q) show(await response.json());   // ignore outdated answers
+    }, 200);
+  });
+  box.addEventListener("keydown", e => {               // arrows move, Enter picks, Escape closes
+    const items = list.querySelectorAll("li");
+    if (list.hidden || !items.length) return;
+    if (e.key === "ArrowDown") active = Math.min(active + 1, items.length - 1);
+    else if (e.key === "ArrowUp") active = Math.max(active - 1, 0);
+    else if (e.key === "Escape") { show([]); return; }
+    else if (e.key === "Enter" && active >= 0) { e.preventDefault(); choose(items[active].textContent); return; }
+    else return;
+    e.preventDefault();
+    items.forEach((li, i) => li.classList.toggle("active", i === active));
+    items[active].scrollIntoView({ block: "nearest" });
+  });
+  box.addEventListener("blur", () => setTimeout(() => list.hidden = true, 150));
+  species.addEventListener("change", () => show([]));  // new species: old suggestions are wrong
+
   form.addEventListener("submit", () => {                // show that something is happening
     document.getElementById("busy").hidden = false;
     form.querySelector('button[type="submit"]').disabled = true;
