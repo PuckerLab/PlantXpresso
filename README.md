@@ -119,7 +119,7 @@ Every feature = a route in `main.py` (+ a template). New tab = one line in `TABS
 - Sequence search: at most 3 DIAMOND runs at once on the VM (queue with job page, results kept 7 days).
 - Coexpression: at most 5 IDs per request, 10,000 characters of input, IDs only `A–Z a–z 0–9 . _ - : |`; at most 2 calculations at once on the VM (a request waits up to 25 s, then "please try again"). Input is only ever looked up, never executed or used as a file name; uploaded files are read in the browser, the server only receives text.
 - All values shown on pages are escaped (no HTML/JavaScript from data or input reaches the browser).
-- Visitor map: no IP addresses or cookies are stored (see *Visitor map*).
+- Visitor map: no IP addresses or cookies are stored.
 
 #### AI Statement
 The expression plot, tissue-specific marker identification, coexpression analysis, and PCA code 
@@ -127,5 +127,5 @@ blocks were manually scripted. Claude Sonnet 5.5 and Opus 5.5 were used to debug
 the scripts. The tissue metadata annotations were done manually and PlantScience.ai was used to 
 obtain information about some specific plant tissue types and anatomical structures. 
 Claude Opus 5.5 was used to construct the web browser backend scripts involving FastAPI, 
-Uvicorn, and Jinja2. ChatGPT's GPT6 was used to design the logos of the web browser based 
+Uvicorn, and Jinja2. ChatGPT's GPT-6.0 was used to design the logos of the web browser based 
 on manually described concept prompts.
