@@ -41,6 +41,7 @@ from pathlib import Path
 import numpy as np
 from scipy import stats
 
+from . import annotation as an
 from . import expression as ex
 from .search import JOBS_DIR
 
@@ -239,8 +240,12 @@ def coexpressed(sp, transcripts, real_ids):
     return results
 
 
-def coexp_tsv(results):
-    lines = ["candidate\ttranscript_id\tspearman_r\tadjusted_p_value"]
+def coexp_tsv(results, annot=None):
+    """annot = annotation table (Primary only): adds the 4 functional annotation columns (of each partner)."""
+    extra = ("\t" + "\t".join(an.TSV_HEADER)) if annot else ""
+    lines = ["candidate\ttranscript_id\tspearman_r\tadjusted_p_value" + extra]
     for candidate, rows in results.items():
-        lines += [f"{candidate}\t{g}\t{r:.10g}\t{p:.6g}" for g, r, p in rows]
+        for g, r, p in rows:
+            ann = ("\t" + "\t".join(an.lookup(annot, g).tsv())) if annot else ""
+            lines.append(f"{candidate}\t{g}\t{r:.10g}\t{p:.6g}" + ann)
     return "\n".join(lines) + "\n"

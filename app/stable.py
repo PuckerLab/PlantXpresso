@@ -32,6 +32,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from . import annotation as an
 from . import expression as ex
 from . import markers
 
@@ -130,7 +131,11 @@ def ranked(data, tissue, ranking="top50"):
     return result, len(rows)
 
 
-def stable_tsv(rows):
-    lines = ["transcript_id\tCV_percent\tmax_fold_change\tSD_log2_TPM\tmean_TPM"]
-    lines += [f"{g}\t{cv:.10g}\t{fc:.10g}\t{sd:.10g}\t{m:.10g}" for g, cv, fc, sd, m in rows]
+def stable_tsv(rows, annot=None):
+    """annot = annotation table (Primary only): adds the 4 functional annotation columns."""
+    extra = ("\t" + "\t".join(an.TSV_HEADER)) if annot else ""
+    lines = ["transcript_id\tCV_percent\tmax_fold_change\tSD_log2_TPM\tmean_TPM" + extra]
+    for g, cv, fc, sd, m in rows:
+        ann = ("\t" + "\t".join(an.lookup(annot, g).tsv())) if annot else ""
+        lines.append(f"{g}\t{cv:.10g}\t{fc:.10g}\t{sd:.10g}\t{m:.10g}" + ann)
     return "\n".join(lines) + "\n"

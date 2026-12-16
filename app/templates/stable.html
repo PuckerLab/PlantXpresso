@@ -1,16 +1,12 @@
 {% extends "base.html" %}
 {% block title %}Stably expressed transcripts – PlantXpresso{% endblock %}
 {% block content %}
+{% import "_annotation.html" as an %}
 
 {# Every choice is sent to this same page: /stable?species=...&tissue=...&ranking=...&outliers=...&transcripts=... #}
 <form class="panel" method="get" action="{{ base }}/stable" id="stable-form">
   <p>
-    <label>Species
-      <select name="species" required>
-        <option value="">choose a species</option>
-        {% include "_species_options.html" %}
-      </select>
-    </label>
+    {% include "_species_picker.html" %}
     &nbsp;
     <label>Tissue
       <select name="tissue" {{ "disabled" if not data }}>
@@ -76,7 +72,9 @@
   table.stable td.num, table.stable th.num { text-align: right; }
   .caution { border-left: 4px solid #c9a227; background: #fdf8e6; padding: 8px 12px; border-radius: 4px; }
 </style>
+{% if annot %}{{ an.assets() }}{% endif %}
 <div class="panel">
+  {{ an.note(annot_note) }}
   <p class="caution"><b>Putative reference transcripts (need further validation).</b>
      Stability is measured within <i>{{ tissue }}</i> only, across public samples from different studies and
      conditions; it says nothing about stability across tissue types.</p>
@@ -92,11 +90,13 @@
   <div class="stable-wrap">
     <table class="stable">
       <tr><th class="num">Rank</th><th>Transcript ID</th><th class="num">CV (%)</th><th class="num">Max fold change</th>
-          <th class="num">SD log2(TPM)</th><th class="num">Mean TPM</th></tr>
+          <th class="num">SD log2(TPM)</th><th class="num">Mean TPM</th>{% if annot %}{{ an.head() }}{% endif %}</tr>
       {% for gene, cv, fc, sd, mean in rows %}
-      <tr><td class="num">{{ loop.index }}</td><td>{{ gene }}</td><td class="num">{{ "%.2f"|format(cv) }}</td>
+      {% set a = lookup(annot, gene) if annot else None %}
+      <tr {% if annot %}class="annot-row"{% endif %}><td class="num">{{ loop.index }}</td><td>{{ gene }}</td><td class="num">{{ "%.2f"|format(cv) }}</td>
           <td class="num">{{ "%.2f"|format(fc) }}</td><td class="num">{{ "%.3f"|format(sd) }}</td>
-          <td class="num">{{ "%.1f"|format(mean) }}</td></tr>
+          <td class="num">{{ "%.1f"|format(mean) }}</td>{% if annot %}{{ an.cells(a) }}{% endif %}</tr>
+      {% if annot %}{{ an.detail(a, 8) }}{% endif %}
       {% endfor %}
     </table>
   </div>

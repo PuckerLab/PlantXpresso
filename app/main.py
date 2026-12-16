@@ -58,13 +58,16 @@ from fastapi import FastAPI, Form, HTTPException, Query, Request
 from fastapi.responses import (FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse,
                                Response, StreamingResponse)
 from fastapi.templating import Jinja2Templates
+from starlette.concurrency import run_in_threadpool
 
+from . import annotation
 from . import coexp
 from . import expression as ex
 from . import news
 from . import markers as mk
 from . import search
 from . import stable as st
+from . import visitors
 from .catalog import DATA_DIR, FILE_TYPES, WEBSERVER_TSV, catalog, metadata_table
 
 # ---- Settings (override with environment variables, see INSTRUCTIONS) -------------
@@ -94,6 +97,16 @@ app = FastAPI(title="PlantXpresso")
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
 
 
+@app.middleware("http")
+async def count_visitors(request: Request, call_next):
+    """Visitor map (app/visitors.py): count a visitor when a page (HTML) is shown. Stores no IP address."""
+    response = await call_next(request)
+    if (request.method == "GET" and response.status_code == 200 and request.client
+            and response.headers.get("content-type", "").startswith("text/html")):
+        await run_in_threadpool(visitors.record, request.client.host)
+    return response
+
+
 # =============================================================== helpers ============
 def render(request, template, active, **context):
     """
@@ -114,6 +127,10 @@ def render(request, template, active, **context):
     context.setdefault("outliers_ok", False)
     context.setdefault("transcripts", "all")
     context.setdefault("transcripts_ok", False)
+    # functional annotation (Primary only, see annotation_for): the table, and the hint in All mode
+    context.setdefault("annot", None)
+    context.setdefault("annot_note", False)
+    context["lookup"] = annotation.lookup
     return templates.TemplateResponse(request, template, context)
 
 
@@ -208,7 +225,7 @@ def stream_tar_gz(files, name):
 def home(request: Request):
     """Home tab: welcome + News and Updates (from the news file, re-read at every visit)."""
     return render(request, "home.html", "home", news_items=news.read_news(),
-                  news_logo=NEWS_LOGO_PATH.is_file())
+                  news_logo=NEWS_LOGO_PATH.is_file(), world=visitors.world_map())
 
 
 @app.get("/contact", response_class=HTMLResponse)
@@ -239,8 +256,15 @@ def metadata_page(request: Request):
     """Metadata tab: the whole webserver metadata table, searchable and sortable."""
     table = metadata_table.get()
     known = catalog.get().species
-    # for each row: the species name to link to, or None if it has no downloadable data
-    rows = [(r, table.species_name(r) if table.species_name(r) in known else None) for r in table.rows]
+    rows = []
+    for r in table.rows:
+        name = table.species_name(r)
+        sp = known.get(name)
+        # (row, species name to link to or None, order, family): order and family from the catalog,
+        # or from the row's own Order / Family columns for species without downloadable data
+        rows.append((r, name if sp else None,
+                     sp.order if sp else (r.get("Order") or "Unassigned"),
+                     sp.family if sp else (r.get("Family") or "Unassigned")))
     return render(request, "metadata.html", "metadata",
                   columns=table.columns, key_column=table.key_column, rows=rows)
 
@@ -297,6 +321,17 @@ def transcript_set(sp, transcripts):
     if transcripts == "repr" and sp is not None and ex.has_transcripts(sp, "repr"):
         return "repr"
     return "all"
+
+
+def annotation_for(sp, transcripts):
+    """
+    (annotation table, show the hint) for an analysis page. Only primary transcripts were annotated,
+    so the table is given only for transcripts="repr"; in All mode the page shows a one-line hint
+    instead (if the species has annotation files at all).
+    """
+    if transcripts == "repr":
+        return annotation.annotations(sp), False
+    return None, annotation.available(sp)
 
 
 def outlier_level(sp, outliers, transcripts="all"):
@@ -509,7 +544,8 @@ def markers_page(request: Request, species: str = "", tissue: str = "", ratio: i
         context.update(transcripts=t, transcripts_ok=ex.has_transcripts(sp, "repr"),
                        outliers=level, outliers_ok=ex.has_outliers(sp, t), ratio=ratio)
         data, error = marker_data(sp, level, t)
-        context.update(data=data, error=error)
+        annot, annot_note = annotation_for(sp, t)
+        context.update(data=data, error=error, annot=annot, annot_note=annot_note)
         if data is not None and tissue:
             if tissue == ALL_TISSUES or tissue in data.tissues:
                 context.update(tissue=tissue, results=marker_results(data, tissue, ratio))
@@ -533,7 +569,8 @@ def markers_download(species: str, tissue: str, ratio: int = 2, outliers: str = 
     name = (f"{sp.name}_{sp.version}_markers_" + ("all_tissues" if tissue == ALL_TISSUES else re.sub(r"[^A-Za-z0-9]+", "_", tissue))
             + f"_{ratio}x" + ("_primary_transcripts" if t == "repr" else "")
             + (f"_no_{level}_outliers" if level != "none" else "") + ".tsv")
-    return send(mk.markers_tsv(marker_results(data, tissue, ratio)), MEDIA["tsv"], name, True)
+    annot, _ = annotation_for(sp, t)
+    return send(mk.markers_tsv(marker_results(data, tissue, ratio), annot), MEDIA["tsv"], name, True)
 
 
 # =============================================== stably expressed transcripts tab ===
@@ -572,7 +609,8 @@ def stable_page(request: Request, species: str = "", tissue: str = "", ranking: 
         context.update(transcripts=t, transcripts_ok=ex.has_transcripts(sp, "repr"),
                        outliers=level, outliers_ok=ex.has_outliers(sp, t), ranking=ranking)
         data, error = stable_data(sp, level, t)
-        context.update(data=data, error=error)
+        annot, annot_note = annotation_for(sp, t)
+        context.update(data=data, error=error, annot=annot, annot_note=annot_note)
         if data is not None and tissue:
             if tissue in data.tissues:
                 rows, n_pass = st.ranked(data, tissue, ranking)
@@ -599,7 +637,8 @@ def stable_download(species: str, tissue: str, ranking: str = "top50", outliers:
             + ("top50_by_CV" if ranking == "top50" else "CV_below_25")
             + ("_primary_transcripts" if t == "repr" else "")
             + (f"_no_{level}_outliers" if level != "none" else "") + ".tsv")
-    return send(st.stable_tsv(rows), MEDIA["tsv"], name, True)
+    annot, _ = annotation_for(sp, t)
+    return send(st.stable_tsv(rows, annot), MEDIA["tsv"], name, True)
 
 
 # ======================================================= coexpression tab ===========
@@ -671,7 +710,9 @@ def coexpression_page(request: Request, species: str = "", transcripts: str = "a
             context.update(text="\n".join(typed), errors=errors)
             if not errors:
                 resolved, results, message = run_coexpression(sp, t, typed)
+                annot, annot_note = annotation_for(sp, t)
                 context.update(resolved=resolved, results=results, message=message,
+                               annot=annot, annot_note=annot_note,
                                query=urlencode([("species", sp.name), ("transcripts", t), ("ids", ",".join(typed))]))
     return render(request, "coexpression.html", "coexpression", **context)
 
@@ -689,7 +730,8 @@ def coexpression_download(species: str, ids: str, transcripts: str = "all"):
         raise HTTPException(503 if message and "try again in a minute" in message else 404,
                             message or "None of the IDs was found.")
     name = f"{sp.name}_{sp.version}_coexpression" + ("_primary_transcripts" if t == "repr" else "") + ".tsv"
-    return send(coexp.coexp_tsv(results), MEDIA["tsv"], name, True)
+    annot, _ = annotation_for(sp, t)
+    return send(coexp.coexp_tsv(results, annot), MEDIA["tsv"], name, True)
 
 
 # =========================================================== sequence search ========
@@ -840,6 +882,7 @@ def status():
             "news_logo_found": NEWS_LOGO_PATH.is_file(),
             "news_file_found": news.NEWS_FILE.is_file(),
             "contact_file_found": news.CONTACT_FILE.is_file(),
+            "species_with_annotation": sum(annotation.available(sp) for sp in cat.species.values()),
             "expression_cache_missing": [s for s in sorted(cat.species)
                                          if not (ex.cache_dir(cat.species[s]) / "expr.npy").is_file()],
             # outlier labels made before the tissue labels last changed: re-run do_pca.py for these

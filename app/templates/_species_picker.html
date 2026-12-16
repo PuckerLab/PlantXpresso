@@ -1,0 +1,175 @@
+{#  Shared piece: choose a species by typing (with optional Order and Family filters).
+    Put  {% include "_species_picker.html" %}  inside the <form> of any tab, instead of a species <select>.
+    Needs: species_list (the species to offer), species (the chosen one, may be "").
+    For another list:  {% with species_list=..., species=... %}{% include "_species_picker.html" %}{% endwith %}
+
+    How it works: the form's real field is still a (hidden) <select name="species"> with the usual
+    options (_species_options.html), so the toggles, the page addresses (?species=...) and all
+    existing scripts keep working. The visible parts only choose a value for it:
+      * Species box: type part of a species, order or family name (case, spaces and _ ignored)
+      * Order / Family: optional filters; choosing a species fills them in automatically         #}
+{% set chosen = species_list | selectattr("name", "equalto", species) | first %}
+<span class="sp-picker"
+      data-species='[{% for sp in species_list %}{{ [sp.name, sp.display_name, sp.order, sp.family] | tojson }}{{ "," if not loop.last }}{% endfor %}]'>
+  <label>Order <select class="sp-order"><option value="">any order</option></select></label>
+  <label>Family <select class="sp-family"><option value="">any family</option></select></label>
+  <label>Species
+    <span class="sp-wrap">
+      <input type="text" class="sp-input" autocomplete="off" size="28"
+             placeholder="type a name, e.g. Arabidopsis" value="{{ chosen.display_name if chosen else '' }}">
+      <span class="sp-list" role="listbox" hidden></span>
+    </span>
+  </label>
+  <select name="species" class="sp-value" hidden>
+    <option value="">choose a species</option>
+    {% include "_species_options.html" %}
+  </select>
+</span>
+
+<style>
+  .sp-picker label { white-space: nowrap; margin-right: 10px; }
+  .sp-picker .sp-order, .sp-picker .sp-family { max-width: 220px; }
+  .sp-wrap { position: relative; display: inline-block; }
+  /* <span>s, not <ul>/<li>: the picker can sit inside a <p>, which may not contain a list */
+  .sp-list { display: block; position: absolute; left: 0; top: 100%; z-index: 20; min-width: 100%; max-height: 340px; overflow-y: auto;
+             margin: 2px 0 0; padding: 0; list-style: none; background: white; border: 1px solid var(--border);
+             border-radius: 6px; box-shadow: 0 4px 12px rgba(0,0,0,.12); }
+  .sp-list[hidden] { display: none; }
+  .sp-item { display: block; padding: 5px 10px; cursor: pointer; white-space: nowrap; }
+  .sp-item i { font-style: italic; }
+  .sp-item small { color: #667; margin-left: 10px; }
+  .sp-item.active, .sp-item:hover { background: var(--light); }
+  .sp-item.sp-more { cursor: default; color: #667; font-size: .85em; }
+  .sp-item.sp-more:hover { background: none; }
+</style>
+
+<script>
+// Set up every species picker on the page once (the include can appear more than once).
+document.querySelectorAll(".sp-picker").forEach(box => {
+  if (box.dataset.ready) return;
+  box.dataset.ready = "yes";
+  const norm = t => t.toLowerCase().replace(/[^a-z0-9]/g, "");          // "Arabidopsis_thaliana" -> "arabidopsisthaliana"
+  const species = JSON.parse(box.dataset.species).map(([name, label, order, family]) =>
+    ({ name, label, order, family, k: norm(label), ko: norm(order), kf: norm(family) }));
+  species.sort((a, b) => a.label.localeCompare(b.label));
+  const byName = Object.fromEntries(species.map(s => [s.name, s]));
+  const orderSel = box.querySelector(".sp-order"), familySel = box.querySelector(".sp-family");
+  const input = box.querySelector(".sp-input"), list = box.querySelector(".sp-list");
+  const value = box.querySelector(".sp-value");                          // the real form field
+  const MAX = 50;
+  let shown = [], active = -1;
+
+  function fillSelect(sel, names, keep) {
+    const label = sel.options[0].textContent;
+    sel.innerHTML = "";
+    sel.appendChild(new Option(label, ""));
+    names.forEach(n => sel.appendChild(new Option(n, n)));
+    sel.value = names.includes(keep) ? keep : "";
+  }
+  const unique = arr => [...new Set(arr)].sort((a, b) => a.localeCompare(b));
+  function fillFamilies() {
+    const pool = orderSel.value ? species.filter(s => s.order === orderSel.value) : species;
+    fillSelect(familySel, unique(pool.map(s => s.family)), familySel.value);
+  }
+  function inFilters(s) {
+    return (!orderSel.value || s.order === orderSel.value) && (!familySel.value || s.family === familySel.value);
+  }
+  function setValidity() {                                              // the visible box carries the "required" message
+    input.setCustomValidity(value.value ? "" : "Choose a species from the list");
+  }
+  function setValue(name) {                                            // change the real field + tell the other scripts
+    if (value.value === name) return;
+    value.value = name;
+    setValidity();
+    value.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  function render() {
+    const q = norm(input.value);
+    const selected = byName[value.value];
+    const typing = q && !(selected && input.value === selected.label);
+    let hits = species.filter(inFilters);
+    if (typing) {                                                     // species name first, then order / family name
+      const rank = s => s.k.startsWith(q) ? 0 : s.k.includes(q) ? 1 : (s.kf.includes(q) || s.ko.includes(q)) ? 2 : 9;
+      hits = hits.map(s => [rank(s), s]).filter(([r]) => r < 9).sort((a, b) => a[0] - b[0]).map(([, s]) => s);
+    }
+    shown = hits.slice(0, MAX);
+    list.innerHTML = "";
+    shown.forEach(s => {
+      const li = document.createElement("span"); li.className = "sp-item"; li.setAttribute("role", "option");
+      const name = document.createElement("i"); name.textContent = s.label;         // textContent: shown as plain text
+      const where = document.createElement("small"); where.textContent = `${s.order} · ${s.family}`;
+      li.append(name, where);
+      li.addEventListener("mousedown", e => { e.preventDefault(); choose(s); });
+      list.appendChild(li);
+    });
+    if (hits.length > MAX) {
+      const li = document.createElement("span"); li.className = "sp-item sp-more";
+      li.textContent = `${hits.length - MAX} more: type more letters or choose an order / family`;
+      list.appendChild(li);
+    }
+    if (!shown.length) {
+      const li = document.createElement("span"); li.className = "sp-item sp-more";
+      li.textContent = "No matching species";
+      list.appendChild(li);
+    }
+    list.hidden = false;
+    active = -1;
+  }
+  function choose(s) {
+    input.value = s.label;
+    orderSel.value = s.order;
+    fillFamilies();
+    familySel.value = s.family;
+    list.hidden = true;
+    setValue(s.name);
+  }
+
+  // --- start: fill Order / Family, and show the species chosen by the server (if any)
+  fillSelect(orderSel, unique(species.map(s => s.order)), "");
+  fillFamilies();
+  if (byName[value.value]) {
+    const s = byName[value.value];
+    input.value = s.label; orderSel.value = s.order; fillFamilies(); familySel.value = s.family;
+  }
+  setValidity();
+
+  // --- typing, browsing, keyboard
+  input.addEventListener("input", () => {
+    const s = byName[value.value];
+    if (s && input.value !== s.label) setValue("");                    // edited the name: no longer chosen
+    render();
+  });
+  input.addEventListener("focus", () => { if (input.value || orderSel.value || familySel.value) render(); });
+  input.addEventListener("keydown", e => {
+    const items = [...list.querySelectorAll(".sp-item:not(.sp-more)")];
+    if (list.hidden || !items.length) { if (e.key === "ArrowDown") { render(); e.preventDefault(); } return; }
+    if (e.key === "ArrowDown") active = Math.min(active + 1, items.length - 1);
+    else if (e.key === "ArrowUp") active = Math.max(active - 1, 0);
+    else if (e.key === "Escape") { list.hidden = true; return; }
+    else if (e.key === "Enter") {
+      if (active >= 0 || shown.length === 1) { e.preventDefault(); choose(shown[Math.max(active, 0)]); }
+      return;
+    } else return;
+    e.preventDefault();
+    items.forEach((li, i) => li.classList.toggle("active", i === active));
+    items[active].scrollIntoView({ block: "nearest" });
+  });
+  input.addEventListener("blur", () => setTimeout(() => list.hidden = true, 150));
+
+  // --- the filters: narrow the lists; a chosen species outside them is cleared
+  function afterFilter() {
+    const s = byName[value.value];
+    if (!s) input.value = "";                                           // unfinished typing: clear it
+    else if (!inFilters(s)) { input.value = ""; setValue(""); }         // chosen species outside the filters
+    input.focus();
+    render();                                                          // show what the filters leave
+  }
+  orderSel.addEventListener("change", () => { fillFamilies(); afterFilter(); });
+  familySel.addEventListener("change", () => {
+    const s = species.find(x => x.family === familySel.value);
+    if (s && orderSel.value !== s.order) { orderSel.value = s.order; fillFamilies(); familySel.value = s.family; }
+    afterFilter();
+  });
+});
+</script>

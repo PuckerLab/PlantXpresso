@@ -1,16 +1,12 @@
 {% extends "base.html" %}
 {% block title %}Tissue specific markers – PlantXpresso{% endblock %}
 {% block content %}
+{% import "_annotation.html" as an %}
 
 {# Every choice is sent to this same page: /markers?species=...&tissue=...&ratio=3&outliers=...&transcripts=... #}
 <form class="panel" method="get" action="{{ base }}/markers" id="marker-form">
   <p>
-    <label>Species
-      <select name="species" required>
-        <option value="">choose a species</option>
-        {% include "_species_options.html" %}
-      </select>
-    </label>
+    {% include "_species_picker.html" %}
     &nbsp;
     <label>Tissue
       <select name="tissue" {{ "disabled" if not data }}>
@@ -73,6 +69,8 @@
 {% endif %}
 
 {% if results %}
+{% if annot %}{{ an.assets() }}{% endif %}
+{{ an.note(annot_note) }}
 {# the download gets exactly the same settings as this page #}
 {% set q = "species=" ~ species ~ "&tissue=" ~ (tissue|urlencode) ~ "&ratio=" ~ ratio
            ~ ("&transcripts=repr" if transcripts == "repr" else "")
@@ -101,10 +99,12 @@
   {% if rows %}
   <div class="marker-wrap">
     <table class="markers">
-      <tr><th>Transcript ID</th><th class="num">tau</th><th class="num">min ratio</th><th class="num">mean ratio</th></tr>
+      <tr><th>Transcript ID</th><th class="num">tau</th><th class="num">min ratio</th><th class="num">mean ratio</th>{% if annot %}{{ an.head() }}{% endif %}</tr>
       {% for gene, tau, min_ratio, mean_ratio in rows %}
-      <tr><td>{{ gene }}</td><td class="num">{{ "%.3f"|format(tau) }}</td>
-          <td class="num">{{ "%.2f"|format(min_ratio) }}</td><td class="num">{{ "%.2f"|format(mean_ratio) }}</td></tr>
+      {% set a = lookup(annot, gene) if annot else None %}
+      <tr {% if annot %}class="annot-row"{% endif %}><td>{{ gene }}</td><td class="num">{{ "%.3f"|format(tau) }}</td>
+          <td class="num">{{ "%.2f"|format(min_ratio) }}</td><td class="num">{{ "%.2f"|format(mean_ratio) }}</td>{% if annot %}{{ an.cells(a) }}{% endif %}</tr>
+      {% if annot %}{{ an.detail(a, 6) }}{% endif %}
       {% endfor %}
     </table>
   </div>

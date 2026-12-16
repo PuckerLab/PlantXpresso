@@ -1,0 +1,75 @@
+{#  Shared piece: functional annotation columns (Primary only), for any analysis table.
+    {% import "_annotation.html" as an %} once in a template, then
+      header row:  {{ an.head() }}                after the statistics headers
+      data row:    <tr class="annot-row"> ... {{ an.cells(a) }}</tr>      a = annotation of that transcript
+      after it:    {{ an.detail(a, n_columns) }}  the hidden row that a click on the row opens
+    and {{ an.assets() }} once on the page (styles + the click/copy script).                #}
+
+{% macro missing() %}<span class="annot-none">None</span>{% endmacro %}
+
+{% macro head() %}<th>Function (Mercator)</th><th>Araport11</th>{% endmacro %}
+
+{% macro cells(a) %}
+<td class="annot" title="Hierarchy: {{ a.hierarchy or 'None' }}&#10;Swiss-Prot: {{ a.swissprot or 'None' }}">
+  {%- if a.categories -%}
+    {{ a.categories[0] }}{% if a.categories|length > 1 %} <span class="annot-more">+{{ a.categories|length - 1 }} more</span>{% endif %}
+    <span class="annot-sub">{{ a.top_level }}</span>
+  {%- else -%}{{ missing() }}{%- endif -%}
+</td>
+<td class="annot">
+  {%- if a.araport -%}
+    {% if a.araport_symbol %}{{ a.araport_symbol }}<span class="annot-sub">{{ a.araport_name }}</span>{% else %}{{ a.araport_name }}{% endif %}
+  {%- else -%}<span class="annot-none" title="No unique Araport11 match">None</span>{%- endif -%}
+</td>
+{% endmacro %}
+
+{% macro detail(a, colspan) %}
+<tr class="annot-detail" hidden><td colspan="{{ colspan }}">
+  <button type="button" class="annot-copy">Copy</button>
+  <div><b>Mercator category:</b> {{ a.category or missing() }}</div>
+  <div><b>Mercator hierarchy:</b> {{ a.hierarchy or missing() }}</div>
+  <div><b>Swiss-Prot:</b> {{ a.swissprot or missing() }}</div>
+  <div><b>Araport11:</b> {{ a.araport or missing() }}</div>
+</td></tr>
+{% endmacro %}
+
+{% macro assets() %}
+<style>
+  td.annot { font-size: .92em; max-width: 280px; }
+  .annot-sub { display: block; font-size: .85em; color: #667; }
+  .annot-more { font-size: .85em; color: var(--green); white-space: nowrap; }
+  .annot-none { color: #889; font-style: italic; }
+  tr.annot-row { cursor: pointer; }
+  tr.annot-row:hover td { background: #f5faf6; }
+  tr.annot-detail > td { background: var(--light); font-size: .88em; line-height: 1.5; font-family: inherit !important; }
+  tr.annot-detail b { font-weight: 600; }
+  .annot-copy { float: right; }
+</style>
+<script>
+// A click on a row opens / closes the row below it with the full annotation; "Copy" copies it.
+document.addEventListener("click", e => {
+  const copy = e.target.closest(".annot-copy");
+  if (copy) {
+    const cell = copy.parentElement;
+    const text = [...cell.querySelectorAll("div")].map(d => d.innerText).join("\n");
+    navigator.clipboard.writeText(text).then(() => { copy.innerText = "Copied"; setTimeout(() => copy.innerText = "Copy", 1500); });
+    return;
+  }
+  const row = e.target.closest("tr.annot-row");
+  if (row && row.nextElementSibling && row.nextElementSibling.classList.contains("annot-detail")) {
+    row.nextElementSibling.hidden = !row.nextElementSibling.hidden;
+  }
+});
+</script>
+{% endmacro %}
+
+{% macro note(show) %}{% if show %}
+<p class="legend">Functional annotations (Mercator, Swiss-Prot, Araport11) are shown with <b>Primary only toggle</b>.</p>{% endif %}{% endmacro %}
+
+{% macro summary(a) %}
+<div class="legend" style="margin: 4px 0 8px; line-height: 1.6">
+  <b>Mercator:</b> {{ a.category or missing() }}{% if a.hierarchy %} &mdash; {{ a.hierarchy }}{% endif %}<br>
+  <b>Araport11:</b> {% if a.araport %}{% if a.araport_symbol %}{{ a.araport_symbol }} &mdash; {% endif %}{{ a.araport_name }}{% else %}{{ missing() }}{% endif %}<br>
+  <b>Swiss-Prot:</b> {{ a.swissprot or missing() }}
+</div>
+{% endmacro %}

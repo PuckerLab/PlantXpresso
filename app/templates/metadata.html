@@ -18,6 +18,8 @@
   <div class="panel">The metadata table is not available right now. Please check back later.</div>
 {% else %}
 <div class="toolbar">
+  <select id="order-filter"><option value="">all orders</option></select>
+  <select id="family-filter"><option value="">all families</option></select>
   <input type="search" id="search" placeholder="Filter rows (species, family, order, assembly ...)">
   <span class="count" id="shown">{{ rows|length }} of {{ rows|length }} species</span>
   <a class="btn" href="{{ base }}/metadata/download">Download table (TSV)</a>
@@ -30,8 +32,8 @@
       <tr>{% for col in columns %}<th>{{ col.replace("_", " ") }}</th>{% endfor %}</tr>
     </thead>
     <tbody>
-      {% for row, species in rows %}
-      <tr>
+      {% for row, species, order, family in rows %}
+      <tr data-order="{{ order }}" data-family="{{ family }}">
         {% for col in columns %}
         {% set value = row.get(col, "") %}
         <td title="{{ value }}">
@@ -58,14 +60,37 @@ const rows = Array.from(body.rows);
 const search = document.getElementById("search");
 const shown = document.getElementById("shown");
 
-// 1) Filter: hide rows that don't contain the search text (any column).
-//    "_" and " " count as the same, so "Lotus japonicus" finds "Lotus_japonicus_A1E0".
+// 1) Filter: hide rows that don't match the Order / Family choice or don't contain the
+//    search text (any column). "_" and " " count as the same, so "Lotus japonicus" finds "Lotus_japonicus_A1E0".
 const norm = t => t.toLowerCase().replaceAll("_", " ");
+const orderSel = document.getElementById("order-filter"), familySel = document.getElementById("family-filter");
+const unique = arr => [...new Set(arr)].sort((a, b) => a.localeCompare(b));
+function fillSelect(sel, names, keep) {
+  const label = sel.options[0].textContent;
+  sel.innerHTML = "";
+  sel.appendChild(new Option(label, ""));
+  names.forEach(n => sel.appendChild(new Option(n, n)));
+  sel.value = names.includes(keep) ? keep : "";
+}
+function fillFamilies() {                       // only the families of the chosen order
+  const pool = orderSel.value ? rows.filter(r => r.dataset.order === orderSel.value) : rows;
+  fillSelect(familySel, unique(pool.map(r => r.dataset.family)), familySel.value);
+}
+fillSelect(orderSel, unique(rows.map(r => r.dataset.order)), "");
+fillFamilies();
+orderSel.addEventListener("change", () => { fillFamilies(); applyFilter(); });
+familySel.addEventListener("change", () => {
+  const r = rows.find(x => x.dataset.family === familySel.value);
+  if (r && orderSel.value !== r.dataset.order) { orderSel.value = r.dataset.order; fillFamilies(); familySel.value = r.dataset.family; }
+  applyFilter();
+});
 function applyFilter() {
   const q = norm(search.value.trim());
   let n = 0;
   rows.forEach(r => {
-    const show = !q || norm(r.innerText).includes(q);
+    const show = (!orderSel.value || r.dataset.order === orderSel.value)
+              && (!familySel.value || r.dataset.family === familySel.value)
+              && (!q || norm(r.innerText).includes(q));
     r.style.display = show ? "" : "none";
     if (show) n++;
   });

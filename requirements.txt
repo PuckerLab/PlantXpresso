@@ -7,3 +7,5 @@ matplotlib>=3.8
 scikit-learn>=1.4
 python-multipart>=0.0.9
 colorcet>=3.0
+maxminddb>=2.0
+scipy>=1.11

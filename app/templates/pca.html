@@ -3,12 +3,7 @@
 {% block content %}
 
 <form class="panel" method="get" action="{{ base }}/pca">
-  <label>Species
-    <select name="species" required>
-      <option value="">choose a species</option>
-      {% include "_species_options.html" %}
-    </select>
-  </label>
+  <p>{% include "_species_picker.html" %}</p>
   &nbsp;
   {% include "_transcripts_toggle.html" %}
   &nbsp;

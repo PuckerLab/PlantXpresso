@@ -3,10 +3,10 @@
 {% block content %}
 <style>
   .welcome { display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
-  .welcome img { height: 200px; width: 200px; object-fit: contain; }
+  .welcome img { height: 150px; width: 150px; object-fit: contain; }
   .welcome h1 { margin: 0; color: var(--green); font-size: 2.2rem; }
   .news-head { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
-  .news-head img { height: 144px; width: auto; object-fit: contain; }
+  .news-head img { height: 48px; width: auto; object-fit: contain; }
   .news-head h2 { margin: 0; }
   .news-item { border-top: 1px solid var(--border); padding: 12px 0 4px; }
   .news-head + .news-item { border-top: none; }       /* no line above the first item */
@@ -34,4 +34,32 @@
   <p class="legend">No news yet.</p>
   {% endfor %}
 </div>
+
+{# ---- visitor map (app/visitors.py): countries coloured by unique visitors per day, added up ---- #}
+{% if world %}
+<div class="panel">
+  <h2 style="margin: 0 0 4px">Visitors</h2>
+  <p class="legend" style="margin: 0 0 8px">
+    {% if world.total %}{{ "{:,}".format(world.total) }} visitor{{ "" if world.total == 1 else "s" }} from
+    {{ world.n_countries }} countr{{ "y" if world.n_countries == 1 else "ies" }} since {{ world.since }}
+    (counted once per day){% else %}No visitors counted yet.{% endif %}</p>
+  <svg viewBox="0 0 360 145" style="width: 100%; height: auto; display: block" role="img"
+       aria-label="World map of visitors per country">
+    {% for c in world.countries %}
+    <path d="{{ c.path }}" fill="{{ c.fill }}" stroke="#ffffff" stroke-width="0.2">
+      <title>{{ c.name }}: {{ c.visitors }} visitor{{ "" if c.visitors == 1 else "s" }}</title></path>
+    {% endfor %}
+  </svg>
+  <p class="legend" style="margin: 8px 0 0">
+    <span class="swatch" style="background: {{ world.no_visits }}"></span> 0
+    {% for label, colour in world.legend %}<span class="swatch" style="background: {{ colour }}"></span> {{ label }} {% endfor %}
+    &nbsp;&middot;&nbsp; Only the number of visitors per country is stored; no IP addresses, no cookies.
+    Country lookup: <a href="https://db-ip.com" target="_blank" rel="noopener">IP Geolocation by DB-IP</a>.
+    Map: Natural Earth.</p>
+</div>
+<style>
+  .swatch { display: inline-block; width: 12px; height: 12px; border-radius: 2px; vertical-align: -1px;
+            margin: 0 3px 0 8px; border: 1px solid #d5ddd6; }
+</style>
+{% endif %}
 {% endblock %}

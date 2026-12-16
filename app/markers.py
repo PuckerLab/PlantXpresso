@@ -34,6 +34,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from . import annotation as an
 from . import expression as ex
 
 MIN_TPM = 10            # a marker needs a median TPM of at least this in its tissue
@@ -140,11 +141,16 @@ def find_markers(data, tissue, ratio):
     return rows
 
 
-def markers_tsv(results):
-    """[(tissue, rows), ...] -> TSV text; a tissue column is added when there are several tissues."""
+def markers_tsv(results, annot=None):
+    """
+    [(tissue, rows), ...] -> TSV text; a tissue column is added when there are several tissues.
+    annot = annotation table (Primary only): adds the 4 functional annotation columns.
+    """
     several = len(results) > 1
-    lines = [("tissue\t" if several else "") + "transcript_id\ttau\tmin_ratio\tmean_ratio"]
+    extra = ("\t" + "\t".join(an.TSV_HEADER)) if annot else ""
+    lines = [("tissue\t" if several else "") + "transcript_id\ttau\tmin_ratio\tmean_ratio" + extra]
     for tissue, rows in results:
         for gene, tau, mn, mean in rows:
-            lines.append((f"{tissue}\t" if several else "") + f"{gene}\t{tau:.4f}\t{mn:.4f}\t{mean:.4f}")
+            ann = ("\t" + "\t".join(an.lookup(annot, gene).tsv())) if annot else ""
+            lines.append((f"{tissue}\t" if several else "") + f"{gene}\t{tau:.4f}\t{mn:.4f}\t{mean:.4f}" + ann)
     return "\n".join(lines) + "\n"

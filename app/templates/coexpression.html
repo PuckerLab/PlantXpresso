@@ -1,17 +1,13 @@
 {% extends "base.html" %}
 {% block title %}Coexpression analysis – PlantXpresso{% endblock %}
 {% block content %}
+{% import "_annotation.html" as an %}
 
 {#  The form is sent with POST (the pasted text can be long); the server checks it and then
     opens the result page /coexpression?species=...&transcripts=...&ids=A,B,C (bookmarkable). #}
 <form class="panel" method="post" action="{{ base }}/coexpression" id="coexp-form">
   <p>
-    <label>Species
-      <select name="species" required>
-        <option value="">choose a species</option>
-        {% include "_species_options.html" %}
-      </select>
-    </label>
+    {% include "_species_picker.html" %}
     &nbsp;
     {% include "_transcripts_toggle.html" %}
   </p>
@@ -150,7 +146,9 @@
 {% endfor %}
 
 {% if results %}
+{% if annot %}{{ an.assets() }}{% endif %}
 <div class="panel">
+  {{ an.note(annot_note) }}
   {{ "Primary transcripts" if transcripts == "repr" else "All transcripts" }}
   &middot; {{ results|length }} ID{{ "" if results|length == 1 else "s" }} analysed
   &nbsp; <a class="btn" href="{{ base }}/coexpression/download?{{ query }}">Download all results (TSV)</a>
@@ -161,14 +159,17 @@
 <div class="panel">
   <h3><code>{{ real }}</code>{% if real != typed %} <span class="count">(you entered {{ typed }})</span>{% endif %}
       &middot; {{ "{:,}".format(rows|length) }} co-expressed transcript{{ "" if rows|length == 1 else "s" }}</h3>
+  {% if annot %}{{ an.summary(lookup(annot, real)) }}{% endif %}
   {% if rows %}
   {% if rows|length > top_n %}<p class="legend">The {{ top_n }} with the highest r are shown; the TSV has all of them.</p>{% endif %}
   <div class="coexp-wrap">
     <table class="coexp">
-      <tr><th class="num">Rank</th><th>Transcript ID</th><th class="num">Spearman r</th><th class="num">Adjusted p-value</th></tr>
+      <tr><th class="num">Rank</th><th>Transcript ID</th><th class="num">Spearman r</th><th class="num">Adjusted p-value</th>{% if annot %}{{ an.head() }}{% endif %}</tr>
       {% for gene, r, p in rows[:top_n] %}
-      <tr><td class="num">{{ loop.index }}</td><td>{{ gene }}</td><td class="num">{{ "%.4f"|format(r) }}</td>
-          <td class="num">{{ "%.3g"|format(p) }}</td></tr>
+      {% set a = lookup(annot, gene) if annot else None %}
+      <tr {% if annot %}class="annot-row"{% endif %}><td class="num">{{ loop.index }}</td><td>{{ gene }}</td><td class="num">{{ "%.4f"|format(r) }}</td>
+          <td class="num">{{ "%.3g"|format(p) }}</td>{% if annot %}{{ an.cells(a) }}{% endif %}</tr>
+      {% if annot %}{{ an.detail(a, 6) }}{% endif %}
       {% endfor %}
     </table>
   </div>

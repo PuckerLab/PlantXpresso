@@ -5,26 +5,24 @@
 {# The form sends species + gene to this same page (/expression?species=...&gene=...) #}
 <form class="panel" method="get" action="{{ base }}/expression">
   <p><b>Find a gene by its ID</b></p>
-  <label>Species
-    <select name="species" required>
-      <option value="">choose a species</option>
-      {% include "_species_options.html" %}
-    </select>
-  </label>
-  &nbsp;
-  <label>Gene / transcript ID
-    <span class="ac-wrap">
-      <input name="gene" id="gene" value="{{ gene }}" required size="34" autocomplete="off"
-             placeholder="type 3+ characters, e.g. AT5G08640">
-      <ul id="suggestions" class="ac-list" hidden></ul>
-    </span>
-  </label>
-  &nbsp;
-  <label><input type="checkbox" name="scale" value="true" {{ "checked" if scale }}> scale violin width by sample number</label>
-  &nbsp;
-  {% include "_outlier_toggle.html" %}
-  &nbsp;
-  <button type="submit">Plot</button>
+  {# three rows: species / gene ID / options + Plot (divs, not <p>: the suggestion list is a <ul>) #}
+  <div class="form-row">{% include "_species_picker.html" %}</div>
+  <div class="form-row">
+    <label>Gene / transcript ID
+      <span class="ac-wrap">
+        <input name="gene" id="gene" value="{{ gene }}" required size="34" autocomplete="off"
+               placeholder="type 3+ characters, e.g. AT5G08640">
+        <ul id="suggestions" class="ac-list" hidden></ul>
+      </span>
+    </label>
+  </div>
+  <div class="form-row">
+    <label><input type="checkbox" name="scale" value="true" {{ "checked" if scale }}> scale violin width by sample number</label>
+    &nbsp;
+    {% include "_outlier_toggle.html" %}
+    &nbsp;
+    <button type="submit">Plot</button>
+  </div>
   <p class="legend">Suggestions match anywhere in the ID and ignore upper/lower case and punctuation
      (AT5G08640.1 finds rna-TAIR12-TAIR12-AT5G08640-1).</p>
 </form>
@@ -44,14 +42,8 @@
   {# method="post": the sequence travels in the request body (too long for a URL) #}
   <form method="post" action="{{ base }}/search">
     <p>
-      <label>Species
-        <select name="species" required>
-          <option value="">choose a species</option>
-          {% for sp in search_species_list %}
-          <option value="{{ sp.name }}" {{ "selected" if sp.name == search_species }}>{{ sp.display_name }}</option>
-          {% endfor %}
-        </select>
-      </label>
+      {# only species with a DIAMOND database #}
+      {% with species_list=search_species_list, species=search_species %}{% include "_species_picker.html" %}{% endwith %}
     </p>
     <p>
       Sequence type:
@@ -70,6 +62,7 @@
 </details>
 
 <style>
+  .form-row { margin: 12px 0; line-height: 2; }      /* room between the rows, also when a row wraps */
   details.panel summary { cursor: pointer; }
   textarea { width: 100%; font-family: monospace; font-size: .9em; padding: 8px;
              border: 1px solid var(--border); border-radius: 6px; }
