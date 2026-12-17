@@ -223,9 +223,22 @@ def stream_tar_gz(files, name):
 # ================================================================= pages ============
 @app.get("/", response_class=HTMLResponse)
 def home(request: Request):
-    """Home tab: welcome + News and Updates (from the news file, re-read at every visit)."""
+    """Home tab: welcome + News and Updates (from the news file, re-read at every visit)
+    + collection counts + visitor map."""
     return render(request, "home.html", "home", news_items=news.read_news(),
-                  news_logo=NEWS_LOGO_PATH.is_file(), world=visitors.world_map())
+                  news_logo=NEWS_LOGO_PATH.is_file(), counts=collection_counts(),
+                  world=visitors.world_map())
+
+
+def collection_counts():
+    """Live counts for the Home tab, from the catalog (= metadata TSV + synced folders, reloaded
+    within 10 min of a change): only species users can download, each counted once (current version).
+    Species without an Order / Family in the TSV are counted as species, but "Unassigned" is not
+    counted as an order or family."""
+    species = catalog.get().species.values()
+    orders = {sp.order for sp in species} - {"Unassigned"}
+    families = {sp.family for sp in species} - {"Unassigned"}
+    return {"Orders": len(orders), "Families": len(families), "Species": len(species)}
 
 
 @app.get("/contact", response_class=HTMLResponse)

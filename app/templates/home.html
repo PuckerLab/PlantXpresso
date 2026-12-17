@@ -13,6 +13,9 @@
   .news-item h3 { margin: 0 0 6px; font-size: 1.05rem; }
   .news-item .date { color: #667; font-weight: 400; margin-right: 8px; }
   .news-item p { margin: 0 0 8px; }
+  .counts { display: flex; gap: 48px; flex-wrap: wrap; }
+  .counts .number { font-size: 2rem; font-weight: 700; color: var(--green); line-height: 1.1; }
+  .counts .label { color: #667; }
 </style>
 
 <div class="panel welcome">
@@ -33,6 +36,16 @@
   {% else %}
   <p class="legend">No news yet.</p>
   {% endfor %}
+</div>
+
+{# ---- collection counts (main.py, collection_counts): live from the metadata TSV + folders ---- #}
+<div class="panel">
+  <h2 style="margin: 0 0 12px">PlantXpresso is growing ...</h2>
+  <div class="counts">
+    {% for label, n in counts.items() %}
+    <div><div class="number">{{ "{:,}".format(n) }}</div><div class="label">{{ label }}</div></div>
+    {% endfor %}
+  </div>
 </div>
 
 {# ---- visitor map (app/visitors.py): countries coloured by unique visitors per day, added up ---- #}
