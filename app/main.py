@@ -227,6 +227,7 @@ def home(request: Request):
     + collection counts + visitor map."""
     return render(request, "home.html", "home", news_items=news.read_news(),
                   news_logo=NEWS_LOGO_PATH.is_file(), counts=collection_counts(),
+                  extras=species_extras(),
                   world=visitors.world_map())
 
 
@@ -239,6 +240,19 @@ def collection_counts():
     orders = {sp.order for sp in species} - {"Unassigned"}
     families = {sp.family for sp in species} - {"Unassigned"}
     return {"Orders": len(orders), "Families": len(families), "Species": len(species)}
+
+
+def species_extras():
+    """
+    Home tab: how many species have tissue type metadata, how many have functional annotation,
+    and how many species there are. Live like the counts: it checks each species' current
+    version for a tissue metadata file and for at least one annotation file (Mercator or
+    Araport11), so a newly synced folder is counted on the next page load.
+    """
+    species = list(catalog.get().species.values())
+    return {"tissue": sum(1 for sp in species if ex.tissue_metadata_path(sp).is_file()),
+            "annotation": sum(1 for sp in species if annotation.available(sp)),
+            "total": len(species)}
 
 
 @app.get("/contact", response_class=HTMLResponse)
@@ -324,6 +338,48 @@ def send(content, media_type, filename, download):
 
 MEDIA = {"png": "image/png", "svg": "image/svg+xml", "tsv": "text/tab-separated-values"}
 
+# Expression tab, several transcripts: at most ex.MAX_TRANSCRIPTS IDs, and at most this many
+# characters of pasted / loaded text (5,000 = 50 typical lines of ID, tab, symbol; it also keeps the
+# page and plot addresses below the ~8,000 characters the SimpleVM proxy accepts).
+MULTI_MAX_INPUT = 5000
+# A gene symbol (optional 2nd column): letters, digits, space and . _ - : | / + ( ) '
+# (no < > & $ ; quotes or other characters that could mean something to a browser, shell or plot).
+SYMBOL_RE = re.compile(r"^[A-Za-z0-9 ._\-:|/+()']{1,40}$")
+
+
+def parse_multi_input(text):
+    """
+    The ID list of the Expression tab (pasted or from a .tsv file) -> (ids, symbols, errors).
+    Each line: a transcript ID, optionally followed by a TAB and a gene symbol:
+        AT5G08640.1<TAB>FLS1
+        AT1G01010.1
+    The IDs (1st column) get the same checks as on the Coexpression tab (length of the text,
+    unreadable characters, allowed characters, at most 30); the symbols are checked here.
+    symbols = {ID: symbol} for the lines that have one. Nothing is executed or used as a file name.
+    """
+    ids, errors = coexp.parse_ids(text, ex.MAX_TRANSCRIPTS, MULTI_MAX_INPUT)
+    if errors:
+        return [], {}, errors
+    symbols, bad, too_many = {}, [], []
+    for line in text.splitlines():
+        fields = [f.strip() for f in line.split("\t")]
+        if not fields[0]:
+            continue                                     # blank line
+        if len(fields) > 2:
+            too_many.append(fields[0])
+        elif len(fields) == 2 and fields[1]:
+            if SYMBOL_RE.match(fields[1]):
+                symbols.setdefault(fields[0], fields[1])     # first symbol given for an ID wins
+            else:
+                bad.append(fields[1])
+    if too_many:
+        errors.append("These lines have more than 2 columns: " + ", ".join(too_many[:5])
+                      + ". Use 1 column (transcript ID) or 2 (transcript ID, tab, gene symbol).")
+    if bad:
+        errors.append("Not valid gene symbols (only letters, digits, spaces and . _ - : | / + ( ) ' are "
+                      "allowed, 1-40 characters): " + ", ".join(bad[:5]))
+    return ([], {}, errors) if errors else (ids, symbols, [])
+
 
 def transcript_set(sp, transcripts):
     """
@@ -359,34 +415,93 @@ def outlier_level(sp, outliers, transcripts="all"):
     return "none"
 
 
-def gene_block(sp, gene, outliers="none"):
+def gene_block(sp, gene, outliers="none", transcripts="all"):
     """
     Everything the shared gene block (_gene_block.html) needs: the expression result
     and its statistics table. Used by the Expression tab and by search results.
     """
-    result = ex.gene_expression(sp, gene, outliers)  # raises LookupError if not found
+    result = ex.gene_expression(sp, gene, outliers, transcripts)  # raises LookupError if not found
     stats = [("All samples", ex.summary(result.values))]
     if result.tissue_wise:
         stats += [(label, ex.summary(values)) for label, values in result.groups]
     return {"result": result, "stats": stats}
 
 
+def multi_block(sp, text, outliers, transcripts, stat="median", gene_order="input",
+                tissue_order="alpha", standardize=False):
+    """
+    Several transcripts (Expression tab, "Multiple"): check the text, find the IDs, summarise.
+    Returns what expression.html needs: the result (or None), the IDs that were not found
+    (with suggestions), and error messages.
+    """
+    block = {"multi": None, "multi_missing": [], "multi_errors": [], "multi_notes": []}
+    typed, symbols, errors = parse_multi_input(text)                   # checks the text
+    if errors:
+        block["multi_errors"] = errors
+        return block
+    try:
+        found = ex.resolve_many(sp, typed, transcripts)
+        genes = {}                                       # real ID -> symbol, found ones, no repeats
+        for t, real, _ in found:
+            if real and real not in genes:
+                genes[real] = symbols.get(t, "")
+        block["multi_missing"] = [(t, sug) for t, real, sug in found if not real]
+        if genes:
+            block["multi"] = ex.multi_expression(sp, list(genes), outliers, transcripts,
+                                                 list(genes.values()))
+            # only for the notes (e.g. "clustering needs at least 3 ..."): the plot and the
+            # downloads arrange the transcripts themselves, from the order given here
+            block["multi_notes"] = ex.arrange(block["multi"], stat, gene_order, tissue_order,
+                                              standardize)[1]
+        else:
+            block["multi_errors"] = ["None of these IDs were found in this species."]
+    except LookupError as e:
+        block["multi_errors"] = [str(e)]
+    return block
+
+
+def choice(value, allowed):
+    """value if it is one of the allowed options, otherwise the first (default) option."""
+    return value if value in allowed else allowed[0]
+
+
 @app.get("/expression", response_class=HTMLResponse)
 def expression_page(request: Request, species: str = "", gene: str = "", scale: bool = False,
-                    outliers: str = "none"):
-    """Expression tab. Without a gene: just the form. With a gene: stats + plot + downloads."""
+                    outliers: str = "none", transcripts: str = "all", mode: str = "single",
+                    ids: str = Query("", max_length=MULTI_MAX_INPUT * 2), stat: str = "median",
+                    plot: str = "heatmap", order: str = "input", tissue_order: str = "alpha",
+                    dendrogram: bool = False, zscore: bool = False):
+    """
+    Expression tab.
+      mode=single: one gene (gene=...)       -> stats + violin plot + downloads
+      mode=multi : up to 50 IDs (ids=...)    -> heatmap or dot plot of mean/median TPM per tissue
+                   order / tissue_order: how transcripts / tissues are ordered (clustering possible
+                   on both); dendrogram=true: show the trees of the clustered axes;
+                   zscore=true: cluster on z-scored log2(TPM + 1) values (pattern only)
+    Without input: just the form. transcripts / outliers: the two toggles (as on the other tabs).
+    """
+    mode = choice(mode, ("single", "multi"))
     context = dict(species_list=all_species(), species=species, gene=gene.strip(), scale=scale,
-                   result=None, stats=[], error=None, suggestions=[], **search_form())
+                   result=None, stats=[], error=None, suggestions=[], mode=mode, ids=ids,
+                   stat=choice(stat, ex.STATS), plot=choice(plot, ex.PLOTS),
+                   order=choice(order, ex.GENE_ORDERS), tissue_order=choice(tissue_order, ex.TISSUE_ORDERS),
+                   dendrogram=dendrogram, zscore=zscore, max_transcripts=ex.MAX_TRANSCRIPTS, max_input=MULTI_MAX_INPUT,
+                   multi=None, multi_missing=[], multi_errors=[], multi_notes=[], **search_form())
     if species:
         sp = species_or_404(species)
-        context.update(outliers=outlier_level(sp, outliers), outliers_ok=ex.has_outliers(sp))
-    if species and gene.strip():
-        try:
-            context.update(gene_block(sp, gene.strip(), context["outliers"]))
-            context["gene"] = context["result"].gene     # the real ID, if the typed one was resolved
-        except LookupError as e:
-            context["error"] = str(e)
-            context["suggestions"] = ex.suggest_genes(sp, gene.strip())
+        t = transcript_set(sp, transcripts)
+        context.update(transcripts=t, transcripts_ok=ex.has_transcripts(sp, "repr"),
+                       outliers=outlier_level(sp, outliers, t), outliers_ok=ex.has_outliers(sp, t))
+        if mode == "single" and gene.strip():
+            try:
+                context.update(gene_block(sp, gene.strip(), context["outliers"], t))
+                context["gene"] = context["result"].gene     # the real ID, if the typed one was resolved
+            except LookupError as e:
+                context["error"] = str(e)
+                context["suggestions"] = ex.suggest_genes(sp, gene.strip(), transcripts=t)
+        elif mode == "multi" and ids.strip():
+            context.update(multi_block(sp, ids, context["outliers"], t, context["stat"],
+                                       context["order"], context["tissue_order"], zscore))
     return render(request, "expression.html", "expression", **context)
 
 
@@ -410,16 +525,20 @@ def api_genes(species: str, q: str = "", transcripts: str = "all"):
 
 @app.get("/expression/plot")
 def expression_plot(species: str, gene: str, fmt: str = "png", dpi: int = 110,
-                    scale: bool = False, download: bool = False, outliers: str = "none"):
+                    scale: bool = False, download: bool = False, outliers: str = "none",
+                    transcripts: str = "all"):
     sp = species_or_404(species)
     if fmt not in MEDIA:
         raise HTTPException(400, "fmt must be png, svg or tsv")
-    level = outlier_level(sp, outliers)
+    t = transcript_set(sp, transcripts)
+    level = outlier_level(sp, outliers, t)
     try:
-        result = ex.gene_expression(sp, gene, level)
+        result = ex.gene_expression(sp, gene, level, t)
     except LookupError as e:
         raise HTTPException(404, str(e))
     stem = f"{sp.name}_{sp.version}_{result.gene}_expression"
+    if t == "repr":
+        stem += "_primary"
     if level != "none":
         stem += f"_no_{level}_outliers"
     if fmt == "tsv":   # the numbers behind the plot: one line per sample
@@ -429,6 +548,49 @@ def expression_plot(species: str, gene: str, fmt: str = "png", dpi: int = 110,
         content = "\n".join(lines) + "\n"
     else:
         content = ex.figure_bytes(ex.violin_figure(result, scale), fmt, min(dpi, 600))
+    return send(content, MEDIA[fmt], f"{stem}.{fmt}", download)
+
+
+@app.get("/expression/multiplot")
+def expression_multiplot(species: str, ids: str = Query(..., max_length=MULTI_MAX_INPUT * 2),
+                         fmt: str = "png", dpi: int = 110, download: bool = False,
+                         outliers: str = "none", transcripts: str = "all", stat: str = "median",
+                         plot: str = "heatmap", values: str = "summary", order: str = "input",
+                         tissue_order: str = "alpha", dendrogram: bool = False, zscore: bool = False):
+    """
+    The multi-transcript plot (or its numbers). ids = the real IDs, one per line (the page
+    passes the IDs it found, each with its symbol after a tab if one was given).
+    values=samples (with fmt=tsv): every sample instead of the summary.
+    order / tissue_order / dendrogram / zscore: as on the page; the TSVs follow the same order.
+    """
+    sp = species_or_404(species)
+    if fmt not in MEDIA:
+        raise HTTPException(400, "fmt must be png, svg or tsv")
+    t = transcript_set(sp, transcripts)
+    level = outlier_level(sp, outliers, t)
+    stat, plot = choice(stat, ex.STATS), choice(plot, ex.PLOTS)
+    order, tissue_order = choice(order, ex.GENE_ORDERS), choice(tissue_order, ex.TISSUE_ORDERS)
+    genes, symbols, errors = parse_multi_input(ids)
+    if errors:
+        raise HTTPException(400, " ".join(errors))
+    try:
+        result = ex.multi_expression(sp, genes, level, t, [symbols.get(g, "") for g in genes])
+        result, _ = ex.arrange(result, stat, order, tissue_order, zscore)   # transcript / tissue order
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    stem = f"{sp.name}_{sp.version}_{len(genes)}_transcripts"
+    if t == "repr":
+        stem += "_primary"
+    if level != "none":
+        stem += f"_no_{level}_outliers"
+    if fmt == "tsv" and values == "samples":
+        content = ex.multi_samples_tsv(result, ex.read_tissue_labels(ex.tissue_metadata_path(sp)))
+        stem += "_per_sample"
+    elif fmt == "tsv":
+        content = ex.multi_tsv(result)
+    else:
+        content = ex.figure_bytes(ex.multi_figure(result, stat, plot, dendrogram), fmt, min(dpi, 600))
+        stem += f"_{stat}_{plot}"
     return send(content, MEDIA[fmt], f"{stem}.{fmt}", download)
 
 
@@ -781,7 +943,10 @@ def search_submit(request: Request, species: str = Form(""), seq_type: str = For
     if errors:  # show the Expression analysis tab again, with the user's input and what's wrong
         return render(request, "expression.html", "expression",
                       species_list=all_species(), species="", gene="", scale=False,
-                      result=None, stats=[], error=None, suggestions=[],
+                      result=None, stats=[], error=None, suggestions=[], mode="single", ids="",
+                      stat="median", plot="heatmap", order="input", tissue_order="alpha",
+                      dendrogram=False, zscore=False, max_transcripts=ex.MAX_TRANSCRIPTS, max_input=MULTI_MAX_INPUT,
+                      multi=None, multi_missing=[], multi_errors=[], multi_notes=[],
                       **search_form(species, seq_type, sequence, errors))
     job_id = search.create_job(sp, header, seq, seq_type, warnings)
     search.start_job(sp, job_id)

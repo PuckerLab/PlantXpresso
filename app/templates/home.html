@@ -46,6 +46,13 @@
     <div><div class="number">{{ "{:,}".format(n) }}</div><div class="label">{{ label }}</div></div>
     {% endfor %}
   </div>
+  {# live: species with a tissue metadata file / with annotation files (main.py, species_extras) #}
+  {% for what, n in [("Tissue type metadata", extras.tissue), ("Functional annotation", extras.annotation)] %}
+  {% if n %}
+  <p class="legend" style="margin: {{ "12px" if loop.first else "4px" }} 0 0">{{ what }} available for
+     {{ "{:,}".format(n) }} species{{ " and coming soon for the others" if n < extras.total }}.</p>
+  {% endif %}
+  {% endfor %}
 </div>
 
 {# ---- visitor map (app/visitors.py): countries coloured by unique visitors per day, added up ---- #}

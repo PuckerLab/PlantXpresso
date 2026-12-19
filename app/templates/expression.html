@@ -2,12 +2,23 @@
 {% block title %}Expression analysis – PlantXpresso{% endblock %}
 {% block content %}
 
-{# The form sends species + gene to this same page (/expression?species=...&gene=...) #}
-<form class="panel" method="get" action="{{ base }}/expression">
-  <p><b>Find a gene by its ID</b></p>
-  {# three rows: species / gene ID / options + Plot (divs, not <p>: the suggestion list is a <ul>) #}
+{# The form sends its choices to this same page, e.g.
+     /expression?species=...&mode=single&gene=...          one transcript  -> violin plot
+     /expression?species=...&mode=multi&ids=...&plot=dots   several        -> heatmap / dot plot
+   Only the fields of the chosen mode are sent (the others are switched off by the script below). #}
+<form class="panel" method="get" action="{{ base }}/expression" id="expr-form">
+  <p><b>Find genes by their IDs</b></p>
+  {# rows: species / single or multiple / the IDs / toggles / plot options (divs, not <p>: lists inside) #}
   <div class="form-row">{% include "_species_picker.html" %}</div>
   <div class="form-row">
+    <span class="seg-toggle mode-toggle">
+      Show:
+      <label><input type="radio" name="mode" value="single" {{ "checked" if mode == "single" }}><span>Single transcript</span></label>
+      <label><input type="radio" name="mode" value="multi" {{ "checked" if mode == "multi" }}><span>Multiple transcripts (up to {{ max_transcripts }})</span></label>
+    </span>
+  </div>
+
+  <div class="form-row" data-mode="single">
     <label>Gene / transcript ID
       <span class="ac-wrap">
         <input name="gene" id="gene" value="{{ gene }}" required size="34" autocomplete="off"
@@ -16,20 +27,114 @@
       </span>
     </label>
   </div>
+
+  <div class="form-row" data-mode="multi">
+    <label for="ids">Transcript IDs, one per line (at most {{ max_transcripts }}), optionally followed by a tab and a gene symbol:</label>
+    <label class="btn">load a .tsv file<input type="file" id="id-file" accept=".tsv,text/tab-separated-values" hidden></label>
+    <span class="legend" id="id-count"></span>
+    <span class="ac-wrap ac-block">
+      <textarea name="ids" id="ids" rows="6" required maxlength="{{ max_input }}" autocomplete="off"
+        placeholder="AT5G08640.1&#9;FLS1&#10;AT1G01010.1&#10;...">{{ ids }}</textarea>
+      <ul id="id-suggestions" class="ac-list" hidden></ul>
+    </span>
+    <span class="search-errors" id="file-error" hidden></span>
+  </div>
+
   <div class="form-row">
-    <label><input type="checkbox" name="scale" value="true" {{ "checked" if scale }}> scale violin width by sample number</label>
+    {% include "_transcripts_toggle.html" %}
     &nbsp;
     {% include "_outlier_toggle.html" %}
-    &nbsp;
-    <button type="submit">Plot</button>
   </div>
-  <p class="legend">Suggestions match anywhere in the ID and ignore upper/lower case and punctuation
+
+  <div class="form-row" data-mode="single">
+    <label><input type="checkbox" name="scale" value="true" {{ "checked" if scale }}> scale violin width by sample number</label>
+  </div>
+  <div class="form-row" data-mode="multi">
+    <span class="seg-toggle auto-submit">
+      Value per tissue:
+      {% for value, label in [("median", "Median TPM"), ("mean", "Mean TPM")] %}
+      <label><input type="radio" name="stat" value="{{ value }}" {{ "checked" if value == stat }}><span>{{ label }}</span></label>
+      {% endfor %}
+    </span>
+    &nbsp;
+    <span class="seg-toggle auto-submit">
+      Plot type:
+      {% for value, label in [("heatmap", "Heatmap"), ("dots", "Dot plot")] %}
+      <label><input type="radio" name="plot" value="{{ value }}" {{ "checked" if value == plot }}><span>{{ label }}</span></label>
+      {% endfor %}
+    </span>
+  </div>
+  <div class="form-row" data-mode="multi">
+    <span class="seg-toggle auto-submit">
+      Transcript order:
+      {% for value, label in [("input", "User-defined"), ("alpha", "Alphabetical (ID)"), ("cluster", "Clustered")] %}
+      <label><input type="radio" name="order" value="{{ value }}" {{ "checked" if value == order }}><span>{{ label }}</span></label>
+      {% endfor %}
+    </span>
+    &nbsp;
+    <span class="seg-toggle auto-submit">
+      Tissue order:
+      {% for value, label in [("alpha", "Alphabetical"), ("cluster", "Clustered")] %}
+      <label><input type="radio" name="tissue_order" value="{{ value }}" {{ "checked" if value == tissue_order }}><span>{{ label }}</span></label>
+      {% endfor %}
+    </span>
+    &nbsp;
+    <span class="seg-toggle auto-submit needs-cluster" id="dendro-toggle" title="Only with a clustered order">
+      Dendrogram:
+      {% for value, label in [("false", "Hide"), ("true", "Show")] %}
+      <label><input type="radio" name="dendrogram" value="{{ value }}" {{ "checked" if (value == "true") == dendrogram }}><span>{{ label }}</span></label>
+      {% endfor %}
+    </span>
+    &nbsp;
+    <span class="seg-toggle auto-submit needs-cluster" id="zscore-toggle" title="Only with a clustered order">
+      Z-score:
+      {% for value, label in [("false", "Off"), ("true", "On")] %}
+      <label><input type="radio" name="zscore" value="{{ value }}" {{ "checked" if (value == "true") == zscore }}><span>{{ label }}</span></label>
+      {% endfor %}
+    </span>
+  </div>
+
+  <button type="submit">Plot</button>
+  <p class="legend" data-mode="single">Suggestions match anywhere in the ID and ignore upper/lower case and punctuation
      (AT5G08640.1 finds rna-TAIR12-TAIR12-AT5G08640-1).</p>
+  <p class="legend" data-mode="multi">Each line: a transcript ID, or a transcript ID, a tab and a gene symbol
+     (the Tab key types a tab in the box). Suggestions appear for the ID you are typing. A .tsv file has the same
+     1 or 2 columns; a symbol is shown in brackets and in italics after its ID in the plot.
+     IDs are matched like in the single search (case and punctuation ignored);
+     Dot plot: circle size = fraction of a tissue's samples with TPM &gt; 1.
+     Clustered: hierarchical clustering (average linkage, Euclidean distance) of log2(TPM + 1) values, optionally
+     z-score standardized (see the note below); transcripts and tissues can each be clustered (at least 3 transcripts
+     or 3 tissue types are needed).</p>
+  <div class="legend" data-mode="multi">
+    <p><b>Note on clustering</b></p>
+    <p>Values shown are mean (or median) TPM per tissue; colours use a log10 scale. When an order is set to
+       <i>Clustered</i>, transcripts and/or tissues are ordered by hierarchical clustering (average linkage,
+       Euclidean distance) of log2(TPM + 1) values. The log transform makes fold changes comparable across
+       expression levels, and the +1 keeps values below 1 TPM, which are mostly noise, from driving the clustering.
+       The displayed numbers and colours are not changed by this.</p>
+    <p><b>Z-score standardization</b> (optional, only with a clustered order): before clustering, each transcript's
+       log2(TPM + 1) values are rescaled so that, across the tissues, they average 0 and have a spread of 1. This
+       removes <i>how strongly</i> a transcript is expressed and keeps only its <i>pattern</i>: in which tissues it
+       is higher or lower than its own average.</p>
+    <ul>
+      <li><b>Without z-score:</b> transcripts are grouped by expression level <i>and</i> pattern. A gene with
+          1000 TPM in leaf and a gene with 10 TPM in leaf stay apart, even if both are highest in leaf. Use this to
+          see which genes are strongly or weakly expressed where.</li>
+      <li><b>With z-score:</b> transcripts are grouped by pattern only. The two leaf genes above end up together.
+          Use this to find genes that rise and fall together across tissues, for example candidates for shared
+          regulation.</li>
+      <li><b>For tissues:</b> with z-score, tissues are grouped by which transcripts are relatively high or low in
+          them, rather than by overall expression level.</li>
+    </ul>
+    <p>Caution: a transcript that is almost equally expressed in every tissue has its small ups and downs
+       stretched by the z-score, so they can look like a real pattern. The displayed numbers and colours are not
+       changed by the z-score either.</p>
+  </div>
 </form>
 
 {# ---- Don't know the ID? Search by sequence (DIAMOND). Opens by itself when there are errors. ---- #}
 <details class="panel" id="sequence" {{ "open" if search_errors }}>
-  <summary><b>Don't know the ID? Find the gene by its sequence</b> (DIAMOND blastx / blastp)</summary>
+  <summary><b>Don't know the ID? Find the gene by its sequence</b> (DIAMOND blastx / blastp) (Only for single transcript plotting)</summary>
   <p class="legend"><b>Note:</b> {{ note }}</p>
 
   {% if search_errors %}
@@ -63,12 +168,17 @@
 
 <style>
   .form-row { margin: 12px 0; line-height: 2; }      /* room between the rows, also when a row wraps */
+  [data-mode][hidden] { display: none !important; }    /* the fields of the other mode */
+  #file-error { display: block; }
+  #file-error[hidden] { display: none; }
   details.panel summary { cursor: pointer; }
   textarea { width: 100%; font-family: monospace; font-size: .9em; padding: 8px;
              border: 1px solid var(--border); border-radius: 6px; }
   .search-errors { border: 1px solid #c0392b; color: #8e2a1e; border-radius: 6px; padding: 8px 14px; margin: 8px 0; }
   /* the suggestion list hangs below the gene box */
   .ac-wrap { position: relative; display: inline-block; }
+  .ac-block { display: block; }                        /* the ID box: full width */
+  .seg-toggle.off { opacity: 0.45; }                   /* Dendrogram: without a clustered order */
   .ac-list { position: absolute; left: 0; top: 100%; z-index: 10; min-width: 100%; max-height: 320px;
              overflow-y: auto; margin: 2px 0 0; padding: 0; list-style: none; background: white;
              border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 4px 12px rgba(0,0,0,.12); }
@@ -87,6 +197,73 @@ const input = document.getElementById("gene");
 const list = document.getElementById("suggestions");
 const speciesSelect = form.querySelector('select[name="species"]');
 let timer = null, active = -1;
+
+// ---- Single / Multiple: show the fields of the chosen mode. The other mode's fields are also
+// disabled, so the browser neither checks them ("required") nor sends them.
+function applyMode() {
+  const mode = form.querySelector('input[name="mode"]:checked').value;
+  form.querySelectorAll("[data-mode]").forEach(el => {
+    const off = el.dataset.mode !== mode;
+    el.hidden = off;
+    el.querySelectorAll("input, textarea").forEach(f => f.disabled = off);
+  });
+  applyDendrogram();
+}
+
+// ---- Dendrogram and Z-score: only possible when transcripts or tissues are clustered
+function applyDendrogram() {
+  const clustered = ["order", "tissue_order"].some(name =>
+    (form.querySelector(`input[name="${name}"]:checked`) || {}).value === "cluster");
+  const multi = form.querySelector('input[name="mode"]:checked').value === "multi";
+  form.querySelectorAll(".needs-cluster").forEach(toggle => {
+    toggle.classList.toggle("off", !clustered);
+    toggle.querySelectorAll("input").forEach(r => r.disabled = !clustered || !multi);   // not sent = Hide / Off
+  });
+}
+form.querySelectorAll('input[name="mode"]').forEach(r => r.addEventListener("change", applyMode));
+form.querySelectorAll('input[name="order"], input[name="tissue_order"]').forEach(r =>
+  r.addEventListener("change", applyDendrogram));
+
+// ---- Median / Mean and Heatmap / Dot plot: re-plot right away (if the form is complete)
+form.querySelectorAll(".auto-submit input").forEach(r => r.addEventListener("change", () => {
+  if (form.checkValidity()) form.submit();
+}));
+
+// ---- the ID box: count the IDs while typing
+const idBox = document.getElementById("ids"), idCount = document.getElementById("id-count");
+const fileError = document.getElementById("file-error");
+const MAX_IDS = {{ max_transcripts }}, MAX_CHARS = {{ max_input }};
+function countIds() {
+  const n = idBox.value.split("\n").filter(line => line.trim()).length;
+  idCount.textContent = n ? `${n} ID${n === 1 ? "" : "s"}` + (n > MAX_IDS ? ` - too many, at most ${MAX_IDS}` : "") : "";
+}
+idBox.addEventListener("input", countIds);
+countIds();
+applyMode();                                          // (needs idBox etc., so after them)
+
+// ---- "load a .tsv file": read HERE, in the browser; only its text goes into the box.
+// First checks: a .tsv file, not too big, no binary content, at most 2 columns.
+// The server checks the text again (IDs, symbols, number of IDs).
+document.getElementById("id-file").addEventListener("change", e => {
+  const file = e.target.files[0];
+  e.target.value = "";                               // the same file can be chosen again
+  fileError.hidden = true;
+  if (!file) return;
+  const problem = msg => { fileError.textContent = msg; fileError.hidden = false; };
+  if (!/\.tsv$/i.test(file.name)) return problem("Please choose a tab-separated file ending in .tsv.");
+  if (file.size > MAX_CHARS) return problem(`This file is too large: at most ${MAX_IDS} IDs, one per line.`);
+  const reader = new FileReader();
+  reader.onload = () => {
+    const text = String(reader.result);
+    if (text.includes("\u0000") || text.includes("\uFFFD"))
+      return problem("This file contains unreadable characters. Is it a plain text .tsv file?");
+    if (text.split(/\r?\n/).some(line => line.split("\t").length > 2))
+      return problem("This file has more than 2 columns: use transcript ID, or transcript ID <tab> gene symbol.");
+    idBox.value = text.replace(/^\uFEFF/, "");        // drop an invisible "byte order mark"
+    countIds();
+  };
+  reader.readAsText(file);
+});
 
 function show(ids) {
   list.innerHTML = "";
@@ -111,7 +288,9 @@ input.addEventListener("input", () => {
   const q = input.value.trim(), species = speciesSelect.value;
   if (!species || q.replace(/[^a-z0-9]/gi, "").length < 3) { show([]); return; }
   timer = setTimeout(async () => {
-    const url = `{{ base }}/api/genes?species=${encodeURIComponent(species)}&q=${encodeURIComponent(q)}`;
+    const set = form.querySelector('input[name="transcripts"]:checked');   // All or Primary only
+    const url = `{{ base }}/api/genes?species=${encodeURIComponent(species)}&q=${encodeURIComponent(q)}`
+              + `&transcripts=${set ? set.value : "all"}`;
     const response = await fetch(url);
     if (response.ok && input.value.trim() === q) show(await response.json());   // ignore outdated answers
   }, 200);
@@ -131,16 +310,94 @@ input.addEventListener("keydown", e => {          // arrow keys move, Enter pick
 });
 
 input.addEventListener("blur", () => setTimeout(() => list.hidden = true, 150));
-speciesSelect.addEventListener("change", () => show([]));   // new species: old suggestions are wrong
+speciesSelect.addEventListener("change", () => { show([]); showIds([]); });   // new species: old suggestions are wrong
+
+// ---- Suggestions in the ID box (Multiple): the same lookup, for the line being typed.
+//  * only the ID part of the line (before a tab) is looked up; while typing the symbol, nothing
+//  * picking a suggestion replaces that ID and keeps a symbol already typed after the tab
+//  * the Tab key types a tab (to add a symbol) instead of jumping to the next field
+const idList = document.getElementById("id-suggestions");
+let idTimer = null, idActive = -1;
+
+function currentLine() {                          // the line with the cursor in it
+  const text = idBox.value, pos = idBox.selectionStart;
+  const start = text.lastIndexOf("\n", pos - 1) + 1;
+  let end = text.indexOf("\n", pos);
+  if (end < 0) end = text.length;
+  return { start, end, line: text.slice(start, end), caret: pos - start };
+}
+
+function showIds(ids) {
+  idList.innerHTML = "";
+  ids.forEach(id => {
+    const li = document.createElement("li");
+    li.textContent = id;                          // plain text, as above
+    li.addEventListener("mousedown", e => { e.preventDefault(); pickId(id); });
+    idList.appendChild(li);
+  });
+  idList.hidden = ids.length === 0;
+  idActive = -1;
+}
+
+function pickId(id) {
+  const { start, end, line } = currentLine();
+  const tab = line.indexOf("\t");
+  const symbol = tab >= 0 ? line.slice(tab) : "";     // "\tSYMBOL", kept as it is
+  idBox.value = idBox.value.slice(0, start) + id + symbol + idBox.value.slice(end);
+  const caret = start + id.length;
+  idBox.setSelectionRange(caret, caret);
+  idBox.focus();
+  showIds([]);
+  countIds();
+}
+
+idBox.addEventListener("input", () => {
+  clearTimeout(idTimer);
+  const { line, caret } = currentLine();
+  const tab = line.indexOf("\t");
+  const q = (tab >= 0 ? line.slice(0, tab) : line).trim();
+  const species = speciesSelect.value;
+  if ((tab >= 0 && caret > tab) || !species || q.replace(/[^a-z0-9]/gi, "").length < 3) { showIds([]); return; }
+  idTimer = setTimeout(async () => {
+    const set = form.querySelector('input[name="transcripts"]:checked');
+    const url = `{{ base }}/api/genes?species=${encodeURIComponent(species)}&q=${encodeURIComponent(q)}`
+              + `&transcripts=${set ? set.value : "all"}`;
+    const response = await fetch(url);
+    const now = currentLine().line;
+    if (response.ok && (now.split("\t")[0].trim() === q)) showIds(await response.json());   // still the same ID?
+  }, 200);
+});
+
+idBox.addEventListener("keydown", e => {
+  const items = idList.querySelectorAll("li");
+  const open = !idList.hidden && items.length;
+  if (e.key === "Tab" && !e.shiftKey) {           // type a tab (ID <tab> symbol)
+    e.preventDefault();
+    idBox.setRangeText("\t", idBox.selectionStart, idBox.selectionEnd, "end");
+    showIds([]);
+    return;
+  }
+  if (!open) return;
+  if (e.key === "ArrowDown") idActive = Math.min(idActive + 1, items.length - 1);
+  else if (e.key === "ArrowUp") idActive = Math.max(idActive - 1, 0);
+  else if (e.key === "Escape") { showIds([]); return; }
+  else if (e.key === "Enter" && idActive >= 0) { e.preventDefault(); pickId(items[idActive].textContent); return; }
+  else return;
+  e.preventDefault();
+  items.forEach((li, i) => li.classList.toggle("active", i === idActive));
+  items[idActive].scrollIntoView({ block: "nearest" });
+});
+idBox.addEventListener("blur", () => setTimeout(() => idList.hidden = true, 150));
 </script>
 
+{# ---------------- results: one transcript ---------------- #}
 {% if error %}
 <div class="panel">
   <p>{{ error }}</p>
   {% if suggestions %}
   <p>Similar IDs:
     {% for g in suggestions %}
-      <a href="{{ base }}/expression?species={{ species }}&gene={{ g|urlencode }}{{ '&outliers=' ~ outliers if outliers != 'none' }}">{{ g }}</a>{{ "," if not loop.last }}
+      <a href="{{ base }}/expression?species={{ species }}&gene={{ g|urlencode }}{{ '&transcripts=repr' if transcripts == 'repr' }}{{ '&outliers=' ~ outliers if outliers != 'none' }}">{{ g }}</a>{{ "," if not loop.last }}
     {% endfor %}
   </p>
   {% endif %}
@@ -149,5 +406,50 @@ speciesSelect.addEventListener("change", () => show([]));   // new species: old 
 
 {% if result %}
 {% include "_gene_block.html" %}
+{% endif %}
+
+{# ---------------- results: several transcripts ---------------- #}
+{% if multi_errors %}
+<div class="panel search-errors">
+  <b>These IDs could not be plotted:</b>
+  <ul>{% for e in multi_errors %}<li>{{ e }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+
+{% if multi_missing %}
+<div class="panel">
+  <p><b>Not found{{ " (left out of the plot)" if multi }}:</b></p>
+  <ul>
+    {% for typed, similar in multi_missing %}
+    <li><code>{{ typed }}</code>{% if similar %} &ndash; similar IDs: {{ similar|join(", ") }}{% endif %}</li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+{% if multi %}
+{# all plot/download links share the same parameters; ids = the IDs that were found #}
+{% set mq = "species=" ~ species ~ "&ids=" ~ (multi.ids_text()|urlencode) ~ "&stat=" ~ stat ~ "&plot=" ~ plot
+            ~ "&order=" ~ order ~ "&tissue_order=" ~ tissue_order ~ ("&dendrogram=true" if dendrogram else "")
+            ~ ("&zscore=true" if zscore else "")
+            ~ ("&transcripts=repr" if transcripts == "repr" else "")
+            ~ ("&outliers=" ~ outliers if outliers != "none" else "") %}
+<div class="panel">
+  <h3>{{ multi.genes|length }} transcript{{ "s" if multi.genes|length != 1 }} in <i>{{ multi.species.display_name }}</i>
+      ({{ multi.species.version }}{{ ", primary transcripts" if transcripts == "repr" }})</h3>
+  <p class="legend">{{ "Median" if stat == "median" else "Mean" }} TPM per tissue{{ "" if multi.tissue_wise else " (no tissue labels: all samples as one group)" }}.
+     All transcripts are compared on the same samples ({{ multi.samples|length }}{% if multi.removed %}; {{ multi.removed }} samples flagged as {{ multi.outliers }} outliers were left out{% endif %}).
+     Colour scale: log10, light blue &lt; 1 TPM &lt; red; values below 0.001 and above 1000 TPM get the end colours.
+     {% if order == "cluster" or tissue_order == "cluster" %}Clustered on log2(TPM + 1){{ ", z-score standardized per transcript" if zscore }};
+     the clustered order depends on the value (median/mean), the outlier level and the transcript set.{% endif %}</p>
+  {% for note in multi_notes %}<p class="legend"><b>Note:</b> {{ note }}</p>{% endfor %}
+  <p style="overflow-x:auto"><img src="{{ base }}/expression/multiplot?{{ mq }}" alt="{{ plot }} of {{ multi.genes|length }} transcripts" style="max-width:none"></p>
+  <p>
+    <a class="btn" href="{{ base }}/expression/multiplot?{{ mq }}&fmt=png&dpi=600&download=true">Download PNG (600 dpi)</a>
+    <a class="btn" href="{{ base }}/expression/multiplot?{{ mq }}&fmt=svg&download=true">Download SVG</a>
+    <a class="btn" href="{{ base }}/expression/multiplot?{{ mq }}&fmt=tsv&download=true">Download values per tissue (TSV)</a>
+    <a class="btn" href="{{ base }}/expression/multiplot?{{ mq }}&fmt=tsv&values=samples&download=true">Download values per sample (TSV)</a>
+  </p>
+</div>
 {% endif %}
 {% endblock %}

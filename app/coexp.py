@@ -111,17 +111,18 @@ def id_tables(sp, transcripts):
 ID_RE = re.compile(r"^[A-Za-z0-9_.:|][A-Za-z0-9_.:|-]{0,99}$")     # no spaces, quotes, < > = + @ ; not starting with -
 
 
-def parse_ids(text):
+def parse_ids(text, max_ids=MAX_IDS, max_input=MAX_INPUT):
     """
     Pasted / uploaded text -> (ids, errors). One ID per line; anything after a tab is ignored
     (as in coexp3.py); blank lines are ignored; duplicates are removed.
     Nothing in the text is ever executed or used as a file name: valid IDs are only looked up.
+    max_ids / max_input: the limits of the tab using it (Coexpression: 5 IDs, Expression: 50).
     """
     text = text or ""
-    if len(text) > MAX_INPUT:
-        return [], [f"The input is too long (more than {MAX_INPUT:,} characters). At most {MAX_IDS} IDs are allowed."]
+    if len(text) > max_input:
+        return [], [f"The input is too long (more than {max_input:,} characters). At most {max_ids} IDs are allowed."]
     if "\x00" in text or "�" in text:
-        return [], ["The input contains unreadable characters. Is it a plain text (.txt) file?"]
+        return [], ["The input contains unreadable characters. Is it a plain text file?"]
     ids, invalid = [], []
     for line in text.splitlines():
         value = line.split("\t")[0].strip()
@@ -137,8 +138,8 @@ def parse_ids(text):
                       + ", ".join(invalid[:5]) + (" ..." if len(invalid) > 5 else ""))
     if not ids and not invalid:
         errors.append("Please enter at least one transcript ID.")
-    if len(ids) > MAX_IDS:
-        errors.append(f"At most {MAX_IDS} IDs can be analysed at once (found {len(ids)}).")
+    if len(ids) > max_ids:
+        errors.append(f"At most {max_ids} IDs can be analysed at once (found {len(ids)}).")
     return ids, errors
 
 

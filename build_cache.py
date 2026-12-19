@@ -8,6 +8,7 @@ Run it after new data arrives (cron does this, see INSTRUCTIONS), or by hand:
 For each species in the catalog (its CURRENT version only):
   1. skip it if the cache was built from exactly the same input files (sources.txt)
   2. read <Species>.tpms.tsv (all transcripts)          -> expr.npy, genes.txt, samples.txt
+     and the same from <Species>.repr.tpms.tsv (primary)  -> repr/expr.npy, repr/genes.txt, ...
   3. read the tissue labels and compute the PCA          -> pca.tsv, pca_variance.txt
      and, if the species has Outlier_labels.tsv, one PCA per outlier level WITHOUT those
      samples                                              -> pca_1SD.tsv, pca_variance_1SD.txt, ...
@@ -28,6 +29,7 @@ sequence-search job folders older than 7 days are deleted.
 Only reads from /vol/data/datasets; writes only to CACHE_DIR (and deletes old jobs).
 """
 
+import os
 import shutil
 import subprocess
 import sys
@@ -46,10 +48,16 @@ from app import coexp, markers, stable
 from app.search import DATABASE_NAME, DIAMOND, cleanup_old_jobs
 
 
+DIAMOND_TIMEOUT = 3600   # seconds; a normal proteome takes about a minute. Longer = something is wrong
+                         # with the .pep.fasta: DIAMOND is stopped and the species gets no sequence search.
+# SKIP="Species1 Species2" (in the environment): leave these species out of this build,
+# e.g. while their files are being fixed. Their existing cache stays as it is.
+SKIP = set(os.environ.get("SKIP", "").split())
+
 # Change this number when the cache layout changes: every species is then rebuilt once.
-CACHE_FORMAT = "6"        # 2 = PCA per outlier level, 3 = + primary transcripts (repr/), 4 = + marker tables,
+CACHE_FORMAT = "7"        # 2 = PCA per outlier level, 3 = + primary transcripts (repr/), 4 = + marker tables,
                           # 5 = + stable transcript tables, TPMs read at full (64-bit) precision,
-                          # 6 = + co-expression rank tables
+                          # 6 = + co-expression rank tables, 7 = + gene lookup files for primary transcripts
 
 
 def fingerprint(paths):
@@ -107,8 +115,16 @@ def build_diamond_db(pep, out):
     if shutil.which(DIAMOND) is None:
         return "DIAMOND not installed, no sequence search"
     db = out / DATABASE_NAME
-    subprocess.run([DIAMOND, "makedb", "--in", str(pep), "--db", str(db), "--quiet"],
-                   check=True, capture_output=True)
+    try:
+        subprocess.run([DIAMOND, "makedb", "--in", str(pep), "--db", str(db), "--quiet"],
+                       check=True, capture_output=True, timeout=DIAMOND_TIMEOUT)
+    except subprocess.TimeoutExpired:                    # DIAMOND is stopped by subprocess.run
+        db.unlink(missing_ok=True)                       # no half-written database
+        return f"DIAMOND took longer than {DIAMOND_TIMEOUT} s - check the .pep.fasta; no sequence search"
+    except subprocess.CalledProcessError as e:
+        db.unlink(missing_ok=True)
+        message = (e.stderr or b"").decode(errors="replace").strip().splitlines()
+        return f"DIAMOND failed ({message[-1][:200] if message else 'no message'}) - check the .pep.fasta; no sequence search"
     return "DIAMOND db built"
 
 
@@ -197,15 +213,15 @@ def build_species(sp):
             pca_notes.append(f"{transcripts}: empty or malformed {path.name}")
             continue
         genes, samples, matrix = data
-        if transcripts == "all":                             # the gene lookup files: all transcripts only
-            np.save(tmp / "expr.npy", np.ascontiguousarray(matrix, dtype=np.float32))
-            (tmp / "genes.txt").write_text("\n".join(genes) + "\n")
-            (tmp / "samples.txt").write_text("\n".join(samples) + "\n")
+        out = in_set(tmp, transcripts)                       # tmp itself, or tmp/repr
+        out.mkdir(parents=True, exist_ok=True)
+        # the gene lookup files of the Expression tab (and the ID lists of the other tabs)
+        np.save(out / "expr.npy", np.ascontiguousarray(matrix, dtype=np.float32))
+        (out / "genes.txt").write_text("\n".join(genes) + "\n")
+        (out / "samples.txt").write_text("\n".join(samples) + "\n")
+        if transcripts == "all":
             summary = f"{len(genes)} genes x {len(samples)} samples"
-        out = in_set(tmp, transcripts)
         pca_notes.append(all_pcas(sp, transcripts, matrix, samples, labels, out))
-        if transcripts != "all":                             # "all" already has genes.txt (above)
-            (out / "genes.txt").write_text("\n".join(genes) + "\n")
         pca_notes.append(all_marker_tables(sp, transcripts, matrix, samples, labels, out))
         pca_notes.append(all_stable_tables(sp, transcripts, matrix, samples, labels, out))
         pca_notes.append(f"{transcripts}: " + coexp.write_tables(out, matrix))
@@ -243,6 +259,9 @@ def main(only):
     for name in names:
         if name not in species:
             print(f"{name}: not in catalog")
+            continue
+        if name in SKIP:
+            print(f"{name}: in SKIP list - not built this time (old cache kept)", flush=True)
             continue
         start = time.time()
         try:
