@@ -438,7 +438,7 @@ idBox.addEventListener("blur", () => setTimeout(() => idList.hidden = true, 150)
   <h3>{{ multi.genes|length }} transcript{{ "s" if multi.genes|length != 1 }} in <i>{{ multi.species.display_name }}</i>
       ({{ multi.species.version }}{{ ", primary transcripts" if transcripts == "repr" }})</h3>
   <p class="legend">{{ "Median" if stat == "median" else "Mean" }} TPM per tissue{{ "" if multi.tissue_wise else " (no tissue labels: all samples as one group)" }}.
-     All transcripts are compared on the same samples ({{ multi.samples|length }}{% if multi.removed %}; {{ multi.removed }} samples flagged as {{ multi.outliers }} outliers were left out{% endif %}).
+     All transcripts are compared on the same samples ({{ multi.counts|sum }}{% if multi.removed %}; {{ multi.removed }} samples flagged as {{ multi.outliers }} outliers were left out{% endif %}).
      Colour scale: log10, light blue &lt; 1 TPM &lt; red; values below 0.001 and above 1000 TPM get the end colours.
      {% if order == "cluster" or tissue_order == "cluster" %}Clustered on log2(TPM + 1){{ ", z-score standardized per transcript" if zscore }};
      the clustered order depends on the value (median/mean), the outlier level and the transcript set.{% endif %}</p>

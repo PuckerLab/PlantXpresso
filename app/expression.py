@@ -318,6 +318,22 @@ def summary(values):
             "mean": float(np.mean(values)), "median": float(np.median(values))}
 
 
+# ============================================================ species names =======
+def italic_species(name, bold=False):
+    r"""
+    A species name for plot titles: genus and species in italics, the rest upright, e.g.
+    "Arabidopsis thaliana TAIR10" -> Arabidopsis thaliana (italic) + TAIR10 (upright).
+    Uses matplotlib's maths text: $\mathit{...}$ (or $\mathbfit{...}$ for a bold title);
+    spaces inside it must be written as "\ ", otherwise they disappear.
+    """
+    words = name.split()
+    italic = r"\ ".join(words[:2])                       # genus + species
+    style = "mathbfit" if bold else "mathit"
+    rest = " ".join(words[2:])                           # e.g. TAIR10, var sylvestris
+    text = "$\\" + style + "{" + italic + "}$"             # e.g. $\mathit{Arabidopsis\ thaliana}$
+    return f"{text} {rest}" if rest else text
+
+
 # ================================================================ violin plot =======
 def violin_figure(result, scale_width=False):
     """
@@ -372,7 +388,7 @@ def violin_figure(result, scale_width=False):
     ax.set_xlabel("Tissue" if result.tissue_wise else "")
     ax.set_ylabel("Gene Expression (log2(TPM + 1))")
     where = "across tissues" if result.tissue_wise else "across all samples (no tissue labels)"
-    title = f"Expression of {result.gene} {where}\n{result.species.display_name}"
+    title = f"Expression of {result.gene} {where}\n{italic_species(result.species.display_name)}"
     if result.removed:
         title += f" ({result.removed} {result.outliers} outlier samples removed)"
     ax.set_title(title)
@@ -566,11 +582,26 @@ def multi_tsv(result):
     return "\n".join(lines) + "\n"
 
 
+UNLABELLED = "unlabelled (not in plot)"   # tissue column of the per-sample TSVs
+
+
+def tissue_column(sample, labels, tissue_wise):
+    """
+    The tissue column of the per-sample TSVs. If the species has tissue labels, only labelled
+    samples are in the plot, so samples without a label are marked as such (they stay in the TSV:
+    nothing is hidden). Without any labels all samples are plotted together: column left empty.
+    """
+    if not tissue_wise:
+        return ""
+    return labels.get(sample) or UNLABELLED
+
+
 def multi_samples_tsv(result, labels):
     """Every sample's TPM for every transcript: one line per sample (as the single-ID TSV)."""
     lines = ["run_accession\ttissue\t" + "\t".join(result.labels())]
     for j, s in enumerate(result.samples):
-        lines.append(f"{s}\t{labels.get(s, '')}\t" + "\t".join(f"{v:g}" for v in result.values[:, j]))
+        lines.append(f"{s}\t{tissue_column(s, labels, result.tissue_wise)}\t"
+                     + "\t".join(f"{v:g}" for v in result.values[:, j]))
     return "\n".join(lines) + "\n"
 
 
@@ -689,7 +720,7 @@ def multi_figure(result, stat="median", plot="heatmap", show_tree=False):
     bar.minorticks_off()
     bar.set_label(f"Gene expression ({stat} TPM)")
 
-    title = result.species.display_name
+    title = italic_species(result.species.display_name)
     if result.transcripts == "repr":
         title += " (primary transcripts)"
     if result.removed:
@@ -747,7 +778,7 @@ def pca_figure(sp, rows, variance, all_rows=None, removed=0, level="none", trans
                    s=100, alpha=0.7, edgecolor="black", linewidth=0.5)
     ax.set_xlabel(f"PC1 ({variance[0] * 100:.2f}% variance)", fontsize=13)
     ax.set_ylabel(f"PC2 ({variance[1] * 100:.2f}% variance)", fontsize=13)
-    title = f"Global PCA of Gene Expression by Tissue Type\n{sp.display_name}"
+    title = f"Global PCA of Gene Expression by Tissue Type\n{italic_species(sp.display_name, bold=True)}"
     if transcripts != "all":
         title += f" ({TRANSCRIPT_SETS[transcripts]['label'].lower()})"
     if removed:

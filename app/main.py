@@ -544,7 +544,8 @@ def expression_plot(species: str, gene: str, fmt: str = "png", dpi: int = 110,
     if fmt == "tsv":   # the numbers behind the plot: one line per sample
         labels = ex.read_tissue_labels(ex.tissue_metadata_path(sp))
         lines = ["run_accession\ttissue\tTPM"] + [
-            f"{s}\t{labels.get(s, '')}\t{v:g}" for s, v in zip(result.samples, result.values)]
+            f"{s}\t{ex.tissue_column(s, labels, result.tissue_wise)}\t{v:g}"
+            for s, v in zip(result.samples, result.values)]
         content = "\n".join(lines) + "\n"
     else:
         content = ex.figure_bytes(ex.violin_figure(result, scale), fmt, min(dpi, 600))
